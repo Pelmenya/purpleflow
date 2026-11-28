@@ -101,59 +101,80 @@ function allowedAttachmentPaths(context: AccessContext): Set<string> {
   return result;
 }
 
-function admitCommand(context: AccessContext, value: unknown): void {
+export type CallScope = 'owner' | string[];
+
+function canonicalProject(context: AccessContext, value: unknown): string {
+  if (typeof value !== 'string' || !context.allowProject(value)) forbidden();
+  try {
+    return fs.realpathSync(value);
+  } catch {
+    forbidden();
+  }
+}
+
+function admitCommand(context: AccessContext, value: unknown): CallScope {
   if (!value || typeof value !== 'object') forbidden();
   const command = value as CoreCommand;
   if (command.type === 'run.start') {
     const input = command.input;
-    if (!input || typeof input !== 'object' || !context.allowProject(input.projectPath)) forbidden();
-    if (input.attachmentPaths === undefined) return;
-    if (!Array.isArray(input.attachmentPaths) || input.attachmentPaths.some((file) => typeof file !== 'string')) forbidden();
-    if (input.attachmentPaths.length === 0) return;
-    const allowed = allowedAttachmentPaths(context);
-    for (const attachment of input.attachmentPaths) {
-      try {
-        if (!allowed.has(fs.realpathSync(attachment))) forbidden();
-      } catch (error) {
-        if (error instanceof AccessError) throw error;
-        forbidden();
+    const scope = [canonicalProject(context, input?.projectPath)];
+    if (input.attachmentPaths !== undefined) {
+      if (!Array.isArray(input.attachmentPaths) || input.attachmentPaths.some((file) => typeof file !== 'string')) forbidden();
+      if (input.attachmentPaths.length > 0) {
+        const allowed = allowedAttachmentPaths(context);
+        for (const attachment of input.attachmentPaths) {
+          try {
+            if (!allowed.has(fs.realpathSync(attachment))) forbidden();
+          } catch (error) {
+            if (error instanceof AccessError) throw error;
+            forbidden();
+          }
+        }
       }
     }
-    return;
+    return scope;
   }
   if (!('runId' in command)) forbidden();
-  context.seenRuns.add(readAllowedRun(context, command.runId).id);
+  const run = readAllowedRun(context, command.runId);
+  context.seenRuns.add(run.id);
+  return [canonicalProject(context, run.projectPath)];
 }
 
-export function admitCall(context: AccessContext, method: keyof CoreApi, args: unknown[]): void {
+export function admitCall(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallScope {
   switch (CORE_CALLS[method].access) {
-    case 'run':
-      context.seenRuns.add(readAllowedRun(context, args[0]).id);
-      return;
-    case 'chat':
-      context.seenChats.add(readAllowedChat(context, args[0]).id);
-      return;
+    case 'run': {
+      const run = readAllowedRun(context, args[0]);
+      context.seenRuns.add(run.id);
+      return [canonicalProject(context, run.projectPath)];
+    }
+    case 'chat': {
+      const chat = readAllowedChat(context, args[0]);
+      context.seenChats.add(chat.id);
+      return chat.projectPath === undefined ? 'owner' : [canonicalProject(context, chat.projectPath)];
+    }
     case 'project':
-      if (typeof args[0] !== 'string' || !context.allowProject(args[0])) forbidden();
-      return;
+      return [canonicalProject(context, args[0])];
     case 'optionalProject':
-      if (args[0] !== undefined && (typeof args[0] !== 'string' || !context.allowProject(args[0]))) forbidden();
-      return;
+      return args[0] === undefined ? 'owner' : [canonicalProject(context, args[0])];
     case 'command':
-      admitCommand(context, args[0]);
-      return;
+      return admitCommand(context, args[0]);
     case 'newChat': {
       const options = args[0] as { projectPath?: unknown } | undefined;
       if (!options || typeof options !== 'object') forbidden();
-      if (options.projectPath !== undefined && (typeof options.projectPath !== 'string' || !context.allowProject(options.projectPath)))
-        forbidden();
-      return;
+      return options.projectPath === undefined ? 'owner' : [canonicalProject(context, options.projectPath)];
     }
     case 'list':
     case 'owner':
-      return;
+      return 'owner';
     case 'later':
       throw new AccessError('unavailable');
+  }
+}
+
+export function admitScope(context: AccessContext, scope: CallScope): void {
+  if (scope === 'owner') return;
+  for (const projectPath of scope) {
+    if (!context.allowProject(projectPath)) forbidden();
   }
 }
 

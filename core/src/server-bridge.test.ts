@@ -39,6 +39,290 @@ async function fixture(t: TestContext, opts: NonNullable<Parameters<typeof start
   return { ...stand, config, origin, browser };
 }
 
+async function restartFixture(
+  t: TestContext,
+  previous: Awaited<ReturnType<typeof startTestHost>>,
+  opts: NonNullable<Parameters<typeof startTestHost>[0]> = {},
+) {
+  await previous.close();
+  const stand = await startTestHost({
+    dataDir: previous.dataDir,
+    project: previous.project,
+    settings: previous.settings,
+    ...opts,
+  });
+  t.after(stand.close);
+  const origin = await listen(t, createServerApp(configFor(stand.dataDir, stand.project, stand.settings), stand.host));
+  const browser = new Browser();
+  assert.equal((await browser.login(origin)).status, 303);
+  return { ...stand, origin, browser };
+}
+
+test('мост: одновременный и сохранённый повтор имеют один эффект, новый id выполняется', linux, async (t) => {
+  const { origin, browser, core } = await fixture(t);
+  const createChat = core.createChat.bind(core);
+  let calls = 0;
+  let entered = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  core.createChat = async (options) => {
+    calls++;
+    entered();
+    await gate;
+    return createChat(options);
+  };
+  const requestId = crypto.randomUUID();
+  const body = { args: [{}], requestId };
+
+  const firstPromise = postCore(browser, origin, 'createChat', body);
+  const concurrentPromise = postCore(browser, origin, 'createChat', body);
+  await started;
+  release();
+  const firstResponse = await firstPromise;
+  const concurrentResponse = await concurrentPromise;
+  const first = await decode(firstResponse);
+  assert.deepEqual(await decode(concurrentResponse), first);
+  assert.equal(firstResponse.status, 200);
+  assert.equal(calls, 1);
+
+  const repeated = await postCore(browser, origin, 'createChat', body);
+  assert.deepEqual(await decode(repeated), first);
+  assert.equal(calls, 1);
+
+  const another = await postCore(browser, origin, 'createChat', { args: [{}], requestId: crypto.randomUUID() });
+  assert.equal(another.status, 200);
+  assert.equal(calls, 2);
+  const conflict = await postCore(browser, origin, 'createChat', { args: [{ title: 'другой' }], requestId });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await decode(conflict), {
+    ok: false,
+    error: { code: 'request-conflict', message: 'Идентификатор запроса уже использован' },
+  });
+  assert.equal(calls, 2);
+});
+
+test('мост: повтор deleteChat и run.delete после удаления возвращает исходный успех', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const chat = await core.createChat({ projectPath: project.path });
+  let chatCalls = 0;
+  const deleteChat = core.deleteChat.bind(core);
+  core.deleteChat = async (id) => {
+    chatCalls++;
+    return deleteChat(id);
+  };
+  const chatBody = { args: [chat.id], requestId: crypto.randomUUID() };
+  const deletedChat = await postCore(browser, origin, 'deleteChat', chatBody);
+  assert.equal(deletedChat.status, 200);
+  const chatReply = await decode(deletedChat);
+  assert.equal(await core.getChat(chat.id), null);
+  const repeatedChat = await postCore(browser, origin, 'deleteChat', chatBody);
+  assert.equal(repeatedChat.status, 200);
+  assert.deepEqual(await decode(repeatedChat), chatReply);
+  assert.equal(chatCalls, 1);
+
+  const run = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  let runCalls = 0;
+  core.dispatch = async (command) => {
+    assert.equal(command.type, 'run.delete');
+    runCalls++;
+    core.kernel.store.forget(command.runId);
+    return { runId: command.runId };
+  };
+  const runBody = { args: [{ type: 'run.delete', runId: run.id, deleteBranch: false }], requestId: crypto.randomUUID() };
+  const deletedRun = await postCore(browser, origin, 'dispatch', runBody);
+  assert.equal(deletedRun.status, 200);
+  const runReply = await decode(deletedRun);
+  assert.equal(await core.getRun(run.id), null);
+  const repeatedRun = await postCore(browser, origin, 'dispatch', runBody);
+  assert.equal(repeatedRun.status, 200);
+  assert.deepEqual(await decode(repeatedRun), runReply);
+  assert.equal(runCalls, 1);
+});
+
+test('мост: обычная ошибка ядра сохраняется после редакции и не становится outcome-unknown', linux, async (t) => {
+  const secret = 'agent-secret-replay-123';
+  const { origin, browser, core, dataDir } = await fixture(t, {
+    agentEnv: { ...process.env, ANTHROPIC_API_KEY: secret },
+  });
+  const chat = await core.createChat({});
+  const text = 'личный-текст-запроса';
+  const requestId = crypto.randomUUID();
+  const body = { args: [chat.id, text], requestId };
+  let calls = 0;
+  core.sendChat = async () => {
+    calls++;
+    throw new Error(`Сбой ${secret}`);
+  };
+
+  const first = await postCore(browser, origin, 'sendChat', body);
+  assert.equal(first.status, 200);
+  const reply = await decode(first);
+  assert.deepEqual(reply, { ok: false, error: { code: 'error', message: 'Сбой ***' } });
+  const repeated = await postCore(browser, origin, 'sendChat', body);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await decode(repeated), reply);
+  assert.equal(calls, 1);
+  const stored = fs.readFileSync(path.join(dataDir, 'server', 'calls', requestId), 'utf8');
+  assert.equal(stored.includes(secret), false);
+  assert.equal(stored.includes(text), false);
+});
+
+test('мост: сбой записи done отвечает outcome-unknown и повтор не вызывает ядро', linux, async (t) => {
+  const { origin, browser, core, dataDir } = await fixture(t);
+  const createChat = core.createChat.bind(core);
+  let calls = 0;
+  let entered = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  core.createChat = async (options) => {
+    calls++;
+    entered();
+    await gate;
+    return createChat(options);
+  };
+  const requestId = crypto.randomUUID();
+  const body = { args: [{}], requestId };
+  const responsePromise = postCore(browser, origin, 'createChat', body);
+  await started;
+  const file = path.join(dataDir, 'server', 'calls', requestId);
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'occupied'), { recursive: true });
+  release();
+
+  const response = await responsePromise;
+  assert.equal(response.status, 409);
+  assert.deepEqual(await decode(response), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  const repeated = await postCore(browser, origin, 'createChat', body);
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal(calls, 1);
+});
+
+test('мост: dispatch(run.start) после потери ответа не создаёт второй прогон', linux, async (t) => {
+  const { origin, browser, core, project } = await fixture(t);
+  let calls = 0;
+  core.dispatch = async (command) => {
+    assert.equal(command.type, 'run.start');
+    calls++;
+    return { runId: `run-${calls}` };
+  };
+  const requestId = crypto.randomUUID();
+  const command = {
+    type: 'run.start',
+    input: { projectPath: project.path, task: 'Одна задача', testCommand: 'node --test', mode: 'task', workspace: 'worktree' },
+  };
+  const body = { args: [command], requestId };
+
+  const first = await postCore(browser, origin, 'dispatch', body);
+  const firstReply = await decode(first);
+  assert.deepEqual(firstReply, { ok: true, result: { runId: 'run-1' } });
+  const repeated = await postCore(browser, origin, 'dispatch', body);
+  assert.deepEqual(await decode(repeated), firstReply);
+  assert.equal(calls, 1);
+
+  const accepted = await postCore(browser, origin, 'dispatch', { args: [command], requestId: crypto.randomUUID() });
+  assert.deepEqual(await decode(accepted), { ok: true, result: { runId: 'run-2' } });
+  assert.equal(calls, 2);
+});
+
+test('мост: pending и битая запись после рестарта возвращают outcome-unknown без вызова ядра', linux, async (t) => {
+  const first = await fixture(t);
+  const requestId = crypto.randomUUID();
+  const args = [{}];
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  const ledger = openCallLedger(first.dataDir);
+  const fingerprint = ledger.fingerprint('createChat', args, undefined);
+  await ledger.writePending(requestId, { fingerprint, scope: 'owner' });
+
+  const second = await restartFixture(t, first);
+  const repeated = await postCore(second.browser, second.origin, 'createChat', { args, requestId });
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal((await second.core.listChats()).length, 0);
+
+  const brokenId = crypto.randomUUID();
+  fs.writeFileSync(path.join(second.dataDir, 'server', 'calls', brokenId), '{');
+  const broken = await postCore(second.browser, second.origin, 'createChat', { args, requestId: brokenId });
+  assert.equal(broken.status, 409);
+  assert.deepEqual(await decode(broken), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal((await second.core.listChats()).length, 0);
+});
+
+test('мост: сохранённый ответ переживает рестарт, но требует проект в конфигурации', linux, async (t) => {
+  const first = await fixture(t);
+  const body = { args: [{ projectPath: first.project.path }], requestId: crypto.randomUUID() };
+  const created = await postCore(first.browser, first.origin, 'createChat', body);
+  assert.equal(created.status, 200);
+  const createdReply = await decode(created);
+
+  const second = await restartFixture(t, first);
+  const replayed = await postCore(second.browser, second.origin, 'createChat', body);
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(await decode(replayed), createdReply);
+
+  const third = await restartFixture(t, second, { projects: [] });
+  const repeated = await postCore(third.browser, third.origin, 'createChat', body);
+  assert.equal(repeated.status, 403);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+});
+
+test('мост: нечитаемый ключ журнала останавливает запуск до recover', linux, async (t) => {
+  const first = await fixture(t);
+  await first.close();
+  const keyFile = path.join(first.dataDir, 'server', 'calls.key');
+  fs.rmSync(keyFile);
+  fs.mkdirSync(keyFile);
+  let recoverCalls = 0;
+
+  await assert.rejects(
+    startTestHost({
+      dataDir: first.dataDir,
+      project: first.project,
+      settings: first.settings,
+      onCore: (core) => {
+        core.recover = async () => {
+          recoverCalls++;
+        };
+      },
+    }),
+  );
+  assert.equal(recoverCalls, 0);
+  assert.equal(fs.statSync(keyFile).isDirectory(), true);
+});
+
+test('мост: createChat во время close оставляет pending, повтор после рестарта не создаёт второй чат', linux, async (t) => {
+  const first = await fixture(t);
+  const createChat = first.core.createChat.bind(first.core);
+  let entered = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  first.core.createChat = async (options) => {
+    entered();
+    await gate;
+    return createChat(options);
+  };
+  const body = { args: [{}], requestId: crypto.randomUUID() };
+  const responsePromise = postCore(first.browser, first.origin, 'createChat', body);
+  await started;
+  const closing = first.host.close();
+  release();
+  await responsePromise;
+  await closing;
+
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  const stored = await openCallLedger(first.dataDir).read(body.requestId);
+  assert.equal(stored?.state, 'pending');
+  const chatsAfterClose = (await first.core.listChats()).length;
+  const second = await restartFixture(t, first);
+  const repeated = await postCore(second.browser, second.origin, 'createChat', body);
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal((await second.core.listChats()).length, chatsAfterClose);
+});
+
 type RunSnapshot = { run: RunFile; docs: ChangeDocs | null; diff: DiffFile[] | null };
 
 function decisionBody(command: CoreCommand, expectedWaitId: string) {
@@ -222,9 +506,19 @@ test('мост: решение требует показанную версию 
   assert.equal((await postCore(browser, origin, 'getRun', { args: [run.id], expectedWaitId: run.waitId })).status, 400);
   assert.equal((await core.getRun(run.id))?.gates.length, 0);
 
-  const accepted = await postCore(browser, origin, 'dispatch', decisionBody(command, run.waitId!));
+  const acceptedBody = { ...decisionBody(command, run.waitId!), requestId: crypto.randomUUID() };
+  const accepted = await postCore(browser, origin, 'dispatch', acceptedBody);
   assert.equal(accepted.status, 200);
-  assert.deepEqual(await decode(accepted), { ok: true, result: { runId: run.id } });
+  const acceptedReply = await decode(accepted);
+  assert.deepEqual(acceptedReply, { ok: true, result: { runId: run.id } });
+  const decided = await core.getRun(run.id);
+  assert.ok(decided);
+  core.kernel.store.save({ ...decided, waitId: 'следующее-ожидание' });
+
+  const repeated = await postCore(browser, origin, 'dispatch', acceptedBody);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await decode(repeated), acceptedReply);
+  assert.equal(decided.gates.length, 1);
   assert.equal((await core.getRun(run.id))?.gates.length, 1);
 });
 

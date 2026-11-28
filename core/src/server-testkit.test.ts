@@ -391,6 +391,7 @@ export async function startTestHost(
     runners?: CoreOptions['runners'];
     settings?: CoreSettings;
     project?: Partial<ServerProject>;
+    projects?: ServerProject[];
     agentEnv?: NodeJS.ProcessEnv;
     onCore?: (core: Orchestrator) => void;
   } = {},
@@ -427,7 +428,7 @@ export async function startTestHost(
   const host = await startHost({
     dataDir,
     promptsDir: PROMPTS,
-    projects: [project],
+    projects: opts.projects ?? [project],
     settings,
     agentEnv: opts.agentEnv ?? env,
     runners: opts.runners,

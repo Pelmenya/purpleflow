@@ -279,11 +279,13 @@ export function createBridgeHandler(
       return true;
     }
     try {
-      const result =
-        coreMethod === 'runSnapshot'
-          ? await host.readRunSnapshot(args[0] as string)
-          : await host.callCore(coreMethod as keyof CoreApi, args, { requestId, expectedWaitId });
-      sendValue(res, 200, { ok: true, result });
+      if (coreMethod === 'runSnapshot') {
+        const result = await host.readRunSnapshot(args[0] as string);
+        sendValue(res, 200, { ok: true, result });
+      } else {
+        const { status, reply } = await host.callCore(coreMethod as keyof CoreApi, args, { requestId, expectedWaitId });
+        sendValue(res, status, reply);
+      }
     } catch (error) {
       if (error instanceof HostRequestError) sendCoreError(res, error.status, error.code, error.message);
       else if (error instanceof InvalidDecisionError) sendCoreError(res, 400, 'invalid', error.message);

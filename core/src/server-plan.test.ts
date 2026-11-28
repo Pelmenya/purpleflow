@@ -88,13 +88,20 @@ test('план: уточнение, возврат и утверждение и�
   const otherClientSnapshot = await runSnapshot(clientB, origin, runId);
   assert.equal(otherClientSnapshot.run.gates.at(-1)?.comment, 'Добавь отрицательные числа');
   assert.equal(otherClientSnapshot.run.waitId, returned.waitId);
-  const drive = t.mock.method(fixture.core.kernel.engine, 'drive');
+  const engine = fixture.core.kernel.engine;
+  const drive = engine.drive.bind(engine);
+  const transitions: string[] = [];
+  t.mock.method(engine, 'drive', (run: RunFile) => {
+    transitions.push(run.next);
+    return drive(run);
+  });
   const approved = await postDecision(clientB, origin, runId, {
     expectedWaitId: returned.waitId!,
     action: 'approve',
   });
   assert.equal(approved.status, 200);
-  assert.ok(drive.mock.calls.some((call) => call.arguments[0].next === 'implement'));
+  assert.deepEqual(await readCore(approved), { ok: true, result: { runId } });
+  assert.ok(transitions.includes('implement'));
 });
 
 async function browserFixture(t: TestContext, fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) })) {
@@ -140,19 +147,22 @@ test('план: повтор решения после обрыва', { skip: se
     waitId: 'answer-gate0',
     clarify: { questions: [{ q: 'Какие числа поддерживать?' }] },
   });
-  const answerFields = {
+  const answerBody = {
+    args: [
+      {
+        type: 'gate.answer',
+        runId: answerRun.id,
+        answers: [{ q: 'Какие числа поддерживать?', a: 'Целые числа' }],
+      },
+    ],
     expectedWaitId: answerRun.waitId!,
-    action: 'answer',
-    'answers[0][q]': 'Какие числа поддерживать?',
-    'answers[0][a]': 'Целые числа',
+    requestId: crypto.randomUUID(),
   };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, answerRun.id, answerFields)).status, 200);
+  assert.equal((await postCore(fixture.browser, fixture.origin, 'dispatch', answerBody)).status, 200);
   const answerGate1 = await untilGate(fixture.core, answerRun.id, 'gate1');
-  const repeatedAnswer = await postDecision(fixture.browser, fixture.origin, answerRun.id, answerFields);
-  assert.equal(repeatedAnswer.status, 409);
-  const answerReply = await readCore(repeatedAnswer);
-  assert.equal(answerReply.ok, false);
-  if (!answerReply.ok) assert.equal(answerReply.error.code, 'wait-conflict');
+  const repeatedAnswer = await postCore(fixture.browser, fixture.origin, 'dispatch', answerBody);
+  assert.equal(repeatedAnswer.status, 200);
+  assert.deepEqual(await readCore(repeatedAnswer), { ok: true, result: { runId: answerRun.id } });
   let current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [answerRun.id]);
   assert.equal(current?.waitId, answerGate1.waitId);
   assert.equal(current?.gates.filter((gate) => gate.gate === 'gate0').length, 1);
