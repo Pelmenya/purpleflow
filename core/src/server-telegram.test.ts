@@ -386,7 +386,8 @@ test('телеграм: рестарт после сохранённого deliv
   startHandle(t, { dataDir, apiBase: bot.apiBase, host, now: () => now });
   await waitFor(() => bot.requests.length === 3, 'Отложенная запись не отправлена по nextAttemptAt');
   assert.ok(bot.requests[2]?.text.includes(delayed.runId));
-  assert.ok(readQueue(dataDir).every((entry) => entry.state === 'delivered'));
+  // Запись delivered служба делает после ответа бота: ждём её, а не проверяем сразу за третьим запросом.
+  await waitFor(() => readQueue(dataDir).every((entry) => entry.state === 'delivered'), 'Очередь не перешла в delivered');
 });
 
 test('телеграм: intent без записи в очереди восполняется сверкой', async (t) => {
