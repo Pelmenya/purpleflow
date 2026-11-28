@@ -354,7 +354,7 @@ test('ревью кода: только завершить или отменит
     comment: 'Недопустимый возврат',
   });
   assert.equal(rejected.status, 400);
-  assert.equal(withRunLock.mock.callCount(), 0);
+  assert.equal(withRunLock.mock.callCount(), 1);
 
   const commitsBefore = execFileSync('git', ['rev-list', '--count', run.branch], { cwd: stand.root, encoding: 'utf8' }).trim();
   const approved = await postDecision(browser, origin, run.id, { expectedWaitId: run.waitId!, action: 'approve' });

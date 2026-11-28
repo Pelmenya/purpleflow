@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { ChatFile, CoreEvent } from './types.js';
+import type { ChangeDocs, ChatFile, CoreCommand, CoreEvent, DiffFile, RunFile } from './types.js';
 import { Browser, PUBLIC_ORIGIN, configFor, listen, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
 import { createServerApp } from './server/main.js';
 import { closeAllStreams, closeSessionStreams } from './server/bridge-http.js';
@@ -40,6 +40,270 @@ async function postCore(browser: Browser, origin: string, method: string, body: 
     body: await encode(body),
   });
 }
+
+type RunSnapshot = { run: RunFile; docs: ChangeDocs | null; diff: DiffFile[] | null };
+
+function decisionBody(command: CoreCommand, expectedWaitId: string) {
+  return { args: [command], expectedWaitId };
+}
+
+function writePlan(run: RunFile): void {
+  const dir = path.join(run.worktreePath, 'openspec', 'changes', run.changeId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'proposal.md'), '# Предложение\n');
+  fs.writeFileSync(path.join(dir, 'tasks.md'), '- [ ] Сделать задачу\n');
+}
+
+test('мост: снимок отдаёт материалы текущего ожидания, включая остановленный гейт', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  core.getDiff = async () => [{ path: 'src/a.ts', status: 'M', original: 'было', modified: 'стало' }];
+
+  for (const status of ['waiting', 'stopped'] as const) {
+    const plan = waitingRunFixture(dataDir, project.path, { next: 'gate1', status });
+    writePlan(plan);
+    const acceptance = waitingRunFixture(dataDir, project.path, { next: 'gate2', status });
+
+    const planResponse = await postCore(browser, origin, 'runSnapshot', { args: [plan.id] });
+    assert.equal(planResponse.status, 200);
+    const planReply = await decode(planResponse);
+    assert.equal(planReply.ok, true);
+    if (planReply.ok) {
+      const snapshot = planReply.result as RunSnapshot;
+      assert.equal(snapshot.run.id, plan.id);
+      assert.equal(snapshot.run.waitId, plan.waitId);
+      assert.equal(snapshot.docs?.proposal, '# Предложение\n');
+      assert.equal(snapshot.diff, null);
+    }
+
+    const diffResponse = await postCore(browser, origin, 'runSnapshot', { args: [acceptance.id] });
+    assert.equal(diffResponse.status, 200);
+    const diffReply = await decode(diffResponse);
+    assert.equal(diffReply.ok, true);
+    if (diffReply.ok) {
+      const snapshot = diffReply.result as RunSnapshot;
+      assert.equal(snapshot.run.id, acceptance.id);
+      assert.equal(snapshot.docs, null);
+      assert.deepEqual(snapshot.diff, [{ path: 'src/a.ts', status: 'M', original: 'было', modified: 'стало' }]);
+    }
+  }
+
+  const clarify = waitingRunFixture(dataDir, project.path, { next: 'gate0' });
+  const clarifyReply = await postCore(browser, origin, 'runSnapshot', { args: [clarify.id] }).then(decode);
+  assert.equal(clarifyReply.ok, true);
+  if (clarifyReply.ok) assert.deepEqual(clarifyReply.result as RunSnapshot, { run: clarify, docs: null, diff: null });
+
+  const foreignPath = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-foreign-snapshot-'));
+  t.after(() => fs.rmSync(foreignPath, { recursive: true, force: true }));
+  const foreign = waitingRunFixture(dataDir, foreignPath, { next: 'gate1' });
+  writePlan(foreign);
+  const forbidden = await postCore(browser, origin, 'runSnapshot', { args: [foreign.id] });
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await decode(forbidden), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+  assert.equal((await postCore(browser, origin, 'runSnapshot', [clarify.id])).status, 400);
+});
+
+test('мост: снимок отклоняет смену ожидания и неготовый план', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const changed = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  writePlan(changed);
+  const docs = await core.getChangeDocs(changed.id);
+  const getChangeDocs = core.getChangeDocs.bind(core);
+  core.getChangeDocs = async () => {
+    core.kernel.store.save({ ...changed, waitId: 'другая-версия' });
+    return docs;
+  };
+
+  const changedResponse = await postCore(browser, origin, 'runSnapshot', { args: [changed.id] });
+  assert.equal(changedResponse.status, 409);
+  const changedReply = await decode(changedResponse);
+  assert.equal(changedReply.ok, false);
+  if (!changedReply.ok) assert.equal(changedReply.error.code, 'snapshot-changed');
+  assert.equal('result' in changedReply, false);
+  core.getChangeDocs = getChangeDocs;
+
+  const empty = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  const emptyResponse = await postCore(browser, origin, 'runSnapshot', { args: [empty.id] });
+  assert.equal(emptyResponse.status, 409);
+  const emptyReply = await decode(emptyResponse);
+  assert.equal(emptyReply.ok, false);
+  if (!emptyReply.ok) assert.equal(emptyReply.error.code, 'snapshot-changed');
+});
+
+test('мост: исчезнувший во снимке прогон неотличим от чужого, ошибка чтения остаётся error', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const removed = waitingRunFixture(dataDir, project.path, { next: 'gate2' });
+  core.getDiff = async () => {
+    core.kernel.store.forget(removed.id);
+    throw new Error('Прогон исчез');
+  };
+  const removedResponse = await postCore(browser, origin, 'runSnapshot', { args: [removed.id] });
+  assert.equal(removedResponse.status, 403);
+  assert.deepEqual(await decode(removedResponse), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+
+  const broken = waitingRunFixture(dataDir, project.path, { next: 'gate2' });
+  core.getDiff = async () => {
+    throw new Error('Сбой чтения');
+  };
+  const brokenResponse = await postCore(browser, origin, 'runSnapshot', { args: [broken.id] });
+  assert.equal(brokenResponse.status, 200);
+  assert.deepEqual(await decode(brokenResponse), { ok: false, error: { code: 'error', message: 'Сбой чтения' } });
+});
+
+test('мост: решение требует показанную версию ожидания', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const run = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  core.kernel.engine.drive = async () => {};
+  const withRunLock = t.mock.method(core.kernel, 'withRunLock');
+  const command = { type: 'gate.approve', runId: run.id } as const;
+
+  for (const body of [[command], { args: [command] }]) {
+    const response = await postCore(browser, origin, 'dispatch', body);
+    assert.equal(response.status, 409);
+    const reply = await decode(response);
+    assert.equal(reply.ok, false);
+    if (!reply.ok) assert.equal(reply.error.code, 'wait-conflict');
+  }
+  assert.equal(withRunLock.mock.callCount(), 0);
+
+  const stale = await postCore(browser, origin, 'dispatch', decisionBody(command, 'старая-версия'));
+  assert.equal(stale.status, 409);
+  const staleReply = await decode(stale);
+  assert.equal(staleReply.ok, false);
+  if (!staleReply.ok) assert.equal(staleReply.error.code, 'wait-conflict');
+  assert.equal((await postCore(browser, origin, 'dispatch', { args: [command], expectedWaitId: 42 })).status, 400);
+  assert.equal((await postCore(browser, origin, 'dispatch', { ...decisionBody(command, run.waitId!), extra: true })).status, 400);
+  assert.equal((await postCore(browser, origin, 'getRun', { args: [run.id], expectedWaitId: run.waitId })).status, 400);
+  assert.equal((await core.getRun(run.id))?.gates.length, 0);
+
+  const accepted = await postCore(browser, origin, 'dispatch', decisionBody(command, run.waitId!));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await decode(accepted), { ok: true, result: { runId: run.id } });
+  assert.equal((await core.getRun(run.id))?.gates.length, 1);
+});
+
+test('мост: два одновременных решения одной версии применяются один раз', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const run = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  core.kernel.engine.drive = async () => {};
+  const command = { type: 'gate.approve', runId: run.id } as const;
+
+  const responses = await Promise.all([
+    postCore(browser, origin, 'dispatch', decisionBody(command, run.waitId!)),
+    postCore(browser, origin, 'dispatch', decisionBody(command, run.waitId!)),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+  const replies = await Promise.all(responses.map(decode));
+  assert.equal(replies.filter((reply) => reply.ok).length, 1);
+  const conflict = replies.find((reply) => !reply.ok);
+  assert.ok(conflict && !conflict.ok);
+  assert.equal(conflict.error.code, 'wait-conflict');
+  assert.equal((await core.getRun(run.id))?.gates.length, 1);
+});
+
+test('мост: недопустимое решение не меняет прогон', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const rejected = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  const cancelled = waitingRunFixture(dataDir, project.path, { next: 'gate2' });
+  const beforeRejected = await core.getRun(rejected.id);
+  const beforeCancelled = await core.getRun(cancelled.id);
+
+  const blank = await postCore(
+    browser,
+    origin,
+    'dispatch',
+    decisionBody({ type: 'gate.reject', runId: rejected.id, comment: '   ' }, rejected.waitId!),
+  );
+  assert.equal(blank.status, 400);
+  const blankReply = await decode(blank);
+  assert.equal(blankReply.ok, false);
+  if (!blankReply.ok) assert.equal(blankReply.error.code, 'invalid');
+
+  const wrongGate = await postCore(
+    browser,
+    origin,
+    'dispatch',
+    decisionBody({ type: 'gate.cancel', runId: cancelled.id }, cancelled.waitId!),
+  );
+  assert.equal(wrongGate.status, 400);
+  const wrongGateReply = await decode(wrongGate);
+  assert.equal(wrongGateReply.ok, false);
+  if (!wrongGateReply.ok) assert.equal(wrongGateReply.error.code, 'invalid');
+  assert.deepEqual(await core.getRun(rejected.id), beforeRejected);
+  assert.deepEqual(await core.getRun(cancelled.id), beforeCancelled);
+});
+
+test('мост: построчные замечания и частичные ответы сохраняют семантику ядра', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  core.kernel.engine.drive = async () => {};
+  const rejected = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+  const fixed = waitingRunFixture(dataDir, project.path, { next: 'gate2' });
+  const answered = waitingRunFixture(dataDir, project.path, {
+    next: 'gate0',
+    clarify: { questions: [{ q: 'Первый вопрос' }, { q: 'Второй вопрос' }] },
+  });
+  const lineComments = [{ file: 'src/a.ts', line: 1, text: 'Поправить строку' }];
+
+  const rejectResponse = await postCore(
+    browser,
+    origin,
+    'dispatch',
+    decisionBody({ type: 'gate.reject', runId: rejected.id, comment: '', lineComments }, rejected.waitId!),
+  );
+  assert.equal(rejectResponse.status, 200);
+  assert.deepEqual((await core.getRun(rejected.id))?.gates[0]?.lineComments, lineComments);
+
+  const fixResponse = await postCore(
+    browser,
+    origin,
+    'dispatch',
+    decisionBody({ type: 'gate.fix', runId: fixed.id, comment: '', lineComments }, fixed.waitId!),
+  );
+  assert.equal(fixResponse.status, 200);
+  assert.deepEqual((await core.getRun(fixed.id))?.gates[0]?.lineComments, lineComments);
+  assert.equal((await core.getRun(fixed.id))?.quickFix, true);
+
+  const answerResponse = await postCore(
+    browser,
+    origin,
+    'dispatch',
+    decisionBody(
+      {
+        type: 'gate.answer',
+        runId: answered.id,
+        answers: [
+          { q: 'Первый вопрос', a: 'Первый ответ' },
+          { q: 'Второй вопрос', a: '' },
+        ],
+      },
+      answered.waitId!,
+    ),
+  );
+  assert.equal(answerResponse.status, 200);
+  assert.deepEqual((await core.getRun(answered.id))?.clarify?.answers, [{ q: 'Первый вопрос', a: 'Первый ответ' }]);
+});
+
+test('мост: остановка ожидающего плана меняет версию и отклоняет запоздалое решение', linux, async (t) => {
+  const { origin, browser, core, dataDir, project } = await fixture(t);
+  const run = waitingRunFixture(dataDir, project.path, { next: 'gate1' });
+
+  const stopped = await postCore(browser, origin, 'dispatch', [{ type: 'run.stop', runId: run.id }]);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(await decode(stopped), { ok: true, result: { runId: run.id } });
+  const current = await core.getRun(run.id);
+  assert.equal(current?.status, 'stopped');
+  assert.equal(current?.stop?.reason, 'user_stop');
+  assert.ok(current?.waitId);
+  assert.notEqual(current?.waitId, run.waitId);
+
+  const stale = await postCore(browser, origin, 'dispatch', decisionBody({ type: 'gate.approve', runId: run.id }, run.waitId!));
+  assert.equal(stale.status, 409);
+  const staleReply = await decode(stale);
+  assert.equal(staleReply.ok, false);
+  if (!staleReply.ok) assert.equal(staleReply.error.code, 'wait-conflict');
+  assert.equal((await core.getRun(run.id))?.status, 'stopped');
+  assert.equal((await core.getRun(run.id))?.stop?.reason, 'user_stop');
+  assert.equal((await core.getRun(run.id))?.gates.length, 0);
+});
 
 interface SseEvent {
   id: string;

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { stop } from '../engine.js';
 import { ShuttingDownError, type Kernel } from '../kernel.js';
 import { killGroup } from '../proc.js';
@@ -9,7 +10,8 @@ export async function stopActive(k: Kernel, runId: string): Promise<{ ok: true }
   return k.withRunLock(runId, async () => {
     if (k.closing) throw new ShuttingDownError();
     const initial = k.store.load(runId);
-    if (!initial || (initial.status !== 'running' && initial.status !== 'queued')) return { ok: false, conflict: true };
+    if (!initial || (initial.status !== 'running' && initial.status !== 'queued' && initial.status !== 'waiting'))
+      return { ok: false, conflict: true };
     let reason: FinishReason | undefined;
     const off = k.on((event) => {
       if (event.type === 'run.finished' && event.runId === runId) reason = event.reason;
@@ -22,7 +24,12 @@ export async function stopActive(k: Kernel, runId: string): Promise<{ ok: true }
       }
       const current = k.store.load(runId);
       const expected = initial.status === 'queued' ? 'unqueued' : 'user_stop';
-      return current?.status === 'stopped' && reason === expected ? { ok: true } : { ok: false, conflict: true };
+      if (current?.status !== 'stopped' || reason !== expected) return { ok: false, conflict: true };
+      if (initial.status === 'waiting') {
+        current.waitId = randomUUID();
+        k.save(current);
+      }
+      return { ok: true };
     } finally {
       off();
     }

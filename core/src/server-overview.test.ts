@@ -248,6 +248,9 @@ test('обзор: название прогона с <script> выводится
     async readRun() {
       return null;
     },
+    async readRunSnapshot() {
+      throw new Error('не реализовано');
+    },
     intents() {
       return [];
     },
@@ -418,6 +421,9 @@ function stubHost(overrides: Partial<Host> = {}): Host {
     },
     async readRun() {
       return null;
+    },
+    async readRunSnapshot() {
+      throw new Error('не реализовано');
     },
     intents() {
       return [];

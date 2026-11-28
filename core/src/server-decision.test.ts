@@ -140,8 +140,8 @@ test('решение: две команды на одну попытку — о�
   const { runId, run: waiting } = await startToGate(core, repo);
 
   const results = await Promise.allSettled([
-    core.decideExpected(runId, waiting.waitId!, { action: 'approve' }),
-    core.decideExpected(runId, waiting.waitId!, { action: 'approve' }),
+    core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }),
+    core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }),
   ]);
 
   const values = results.map((result) => (result.status === 'fulfilled' ? result.value : ({ ok: false, conflict: true } as const)));
@@ -167,7 +167,7 @@ test('решение: ответ и принятие на gate0 одноврем
 
   const results = await Promise.allSettled([
     core.dispatch({ type: 'gate.answer', runId, answers: [{ q: 'Какие числа поддерживать?', a: 'целые' }] }),
-    core.decideExpected(runId, waiting.waitId!, { action: 'approve' }),
+    core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }),
   ]);
 
   assert.equal(results.filter((result) => result.status === 'fulfilled' && (!('ok' in result.value) || result.value.ok)).length, 1);
@@ -179,13 +179,13 @@ test('решение: ответ и принятие на gate0 одноврем
 test('решение: запоздалая команда после возврата на тот же gate1', decisionTest, async (t) => {
   const { core, repo } = makeCore(t, defaultFake());
   const { runId, run: first } = await startToGate(core, repo);
-  assert.deepEqual(await core.decideExpected(runId, first.waitId!, { action: 'reject', comment: 'Перепиши план' }), {
+  assert.deepEqual(await core.decideExpected(runId, first.waitId!, { type: 'gate.reject', runId, comment: 'Перепиши план' }), {
     ok: true,
   });
   const second = await untilGate(core, runId, 'gate1');
   assert.notEqual(second.waitId, first.waitId);
 
-  assert.deepEqual(await core.decideExpected(runId, first.waitId!, { action: 'approve' }), {
+  assert.deepEqual(await core.decideExpected(runId, first.waitId!, { type: 'gate.approve', runId }), {
     ok: false,
     conflict: true,
   });
@@ -196,9 +196,9 @@ test('решение: запоздалая команда после возвр�
 test('решение: повтор после успешной команды', decisionTest, async (t) => {
   const { core, repo } = makeCore(t, defaultFake());
   const { runId, run: waiting } = await startToGate(core, repo);
-  assert.deepEqual(await core.decideExpected(runId, waiting.waitId!, { action: 'approve' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }), { ok: true });
 
-  assert.deepEqual(await core.decideExpected(runId, waiting.waitId!, { action: 'approve' }), {
+  assert.deepEqual(await core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }), {
     ok: false,
     conflict: true,
   });
@@ -211,10 +211,10 @@ test('решение: повтор cancel на limit', decisionTest, async (t) =
   const { runId } = await startToGate(core, repo);
   await toLimit(core, runId);
 
-  assert.deepEqual(await core.decideExpected(runId, 'L', { action: 'cancel' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(runId, 'L', { type: 'gate.cancel', runId }), { ok: true });
   assert.equal((await core.getRun(runId))?.status, 'stopped');
-  assert.deepEqual(await core.decideExpected(runId, 'L', { action: 'cancel' }), { ok: false, conflict: true });
-  assert.deepEqual(await core.decideExpected(runId, 'L', { action: 'approve' }), { ok: false, conflict: true });
+  assert.deepEqual(await core.decideExpected(runId, 'L', { type: 'gate.cancel', runId }), { ok: false, conflict: true });
+  assert.deepEqual(await core.decideExpected(runId, 'L', { type: 'gate.approve', runId }), { ok: false, conflict: true });
   const saved = await core.getRun(runId);
   assert.equal(saved?.status, 'stopped');
   assert.equal(saved?.gates.filter((entry) => entry.gate === 'limit').length, 1);
@@ -248,7 +248,7 @@ test('desktop: продолжение после cancel на limit', decisionTes
   const { core, repo, options } = makeCore(t, fake);
   const { runId } = await startToGate(core, repo);
   await toLimit(core, runId);
-  assert.deepEqual(await core.decideExpected(runId, 'L', { action: 'cancel' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(runId, 'L', { type: 'gate.cancel', runId }), { ok: true });
 
   const desktop = new Orchestrator(options);
   await desktop.dispatch({ type: 'gate.approve', runId });
@@ -303,7 +303,7 @@ test('восстановление: решённое ожидание не от�
   const recovered = (await core.getRun(waiting.id))!;
   assert.ok(recovered.waitId);
   assert.equal(recovered.waitDecided, true);
-  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { action: 'approve' }), {
+  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { type: 'gate.approve', runId: waiting.id }), {
     ok: false,
     conflict: true,
   });
@@ -337,7 +337,7 @@ test('восстановление: ожидание, возвращённое �
   assert.ok(recovered.waitId);
   assert.equal(recovered.waitDecided, undefined);
   core.kernel.engine.drive = async () => {};
-  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { action: 'approve' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { type: 'gate.approve', runId: waiting.id }), { ok: true });
 });
 
 test('восстановление: после начала остановки backfill не пишет', decisionTest, async (t) => {
@@ -364,7 +364,7 @@ test('восстановление: остановленный limit без canc
   assert.ok(recovered.waitId);
   assert.equal(recovered.waitDecided, undefined);
   core.kernel.engine.drive = async () => {};
-  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { action: 'approve' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { type: 'gate.approve', runId: waiting.id }), { ok: true });
 });
 
 test('восстановление: нерешённое ожидание без попытки остаётся нерешённым', decisionTest, async (t) => {
@@ -377,14 +377,14 @@ test('восстановление: нерешённое ожидание без
   assert.ok(recovered.waitId);
   assert.equal(recovered.waitDecided, undefined);
   core.kernel.engine.drive = async () => {};
-  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { action: 'approve' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(waiting.id, recovered.waitId!, { type: 'gate.approve', runId: waiting.id }), { ok: true });
 });
 
 test('решение: новая попытка ожидания не наследует решённость', decisionTest, async (t) => {
   const { core, repo } = makeCore(t, defaultFake());
   const { runId } = await startToGate(core, repo);
   await toLimit(core, runId);
-  assert.deepEqual(await core.decideExpected(runId, 'L', { action: 'cancel' }), { ok: true });
+  assert.deepEqual(await core.decideExpected(runId, 'L', { type: 'gate.cancel', runId }), { ok: true });
   const saves: RunFile[] = [];
   const save = core.kernel.save.bind(core.kernel);
   core.kernel.save = (current) => {
@@ -412,7 +412,7 @@ test('остановка службы: автопилот и решение в �
   });
   await lockEntered;
   const automatic = autoDecide(core.kernel, runId, 'gate1', waiting.waitId, 'Автопилот не смог принять план');
-  const decision = core.decideExpected(runId, waiting.waitId!, { action: 'approve' });
+  const decision = core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId });
   await sleep(1000);
 
   const stopping = core.shutdown();
@@ -423,7 +423,7 @@ test('остановка службы: автопилот и решение в �
   await holding;
   await stopping;
   assert.equal((await core.getRun(runId))?.gates.length, 0);
-  await assert.rejects(core.decideExpected(runId, waiting.waitId!, { action: 'approve' }), /Служба останавливается/);
+  await assert.rejects(core.decideExpected(runId, waiting.waitId!, { type: 'gate.approve', runId }), /Служба останавливается/);
 });
 
 test('остановка службы во время решения', decisionTest, async (t) => {
@@ -438,7 +438,7 @@ test('остановка службы во время решения', decisionT
   const before = fs.readFileSync(file);
   const child = run('sh', ['-c', 'trap "" TERM; sleep 30'], { group: waiting.id, cwd: repo, env: process.env });
 
-  const decision = core.decideExpected(waiting.id, 'L', { action: 'cancel' });
+  const decision = core.decideExpected(waiting.id, 'L', { type: 'gate.cancel', runId: waiting.id });
   await sleep(200);
   const stopping = core.shutdown();
 

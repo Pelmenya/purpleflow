@@ -180,9 +180,16 @@ test('остановка сериализована с решениями', reco
     stopFromBrowser(fixture.browser, fixture.origin, cancelledId),
     postDecision(fixture.browser, fixture.origin, cancelledId, { expectedWaitId: cancelledGate.waitId!, action: 'cancel' }),
   ]);
-  assert.equal(cancelStop.status, 409);
-  assert.equal(cancel.status, 303);
-  assert.equal(fixture.core.kernel.mustLoad(cancelledId).status, 'cancelled');
+  const cancelled = fixture.core.kernel.mustLoad(cancelledId);
+  if (cancelStop.status === 409) {
+    assert.equal(cancel.status, 303);
+    assert.equal(cancelled.status, 'cancelled');
+  } else {
+    assert.equal(cancelStop.status, 303);
+    assert.equal(cancel.status, 409);
+    assert.equal(cancelled.status, 'stopped');
+    assert.equal(cancelled.stop?.reason, 'user_stop');
+  }
 
   const approvedId = await startTask(fixture.browser, fixture.origin, 'Утверждение и остановка на gate1');
   const approvedGate = await untilGate(fixture.core, approvedId, 'gate1');
@@ -190,16 +197,25 @@ test('остановка сериализована с решениями', reco
     postDecision(fixture.browser, fixture.origin, approvedId, { expectedWaitId: approvedGate.waitId!, action: 'approve' }),
     stopFromBrowser(fixture.browser, fixture.origin, approvedId),
   ]);
-  assert.equal(approve.status, 303);
-  assert.ok([303, 409].includes(approveStop.status));
   const approved = fixture.core.kernel.mustLoad(approvedId);
-  assert.equal(approved.gates.filter((gate) => gate.gate === 'gate1').length, 1);
+  if (approve.status === 303) {
+    assert.ok([303, 409].includes(approveStop.status));
+    assert.equal(approved.gates.filter((gate) => gate.gate === 'gate1').length, 1);
+  } else {
+    assert.equal(approve.status, 409);
+    assert.equal(approveStop.status, 303);
+    assert.equal(approved.gates.length, 0);
+    assert.equal(approved.stop?.reason, 'user_stop');
+  }
   assert.notEqual(approved.status, 'cancelled');
 
   const waiting = waitingRunFixture(fixture.dataDir, fixture.project.path, { next: 'gate1', waitId: 'stop-waiting' });
   const waitingStop = await stopFromBrowser(fixture.browser, fixture.origin, waiting.id);
-  assert.equal(waitingStop.status, 409);
-  assert.match(await waitingStop.text(), /data-status="waiting"/);
+  assert.equal(waitingStop.status, 303);
+  const stopped = fixture.core.kernel.mustLoad(waiting.id);
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.stop?.reason, 'user_stop');
+  assert.notEqual(stopped.waitId, waiting.waitId);
 });
 
 test('остановка: чужой Origin', recoveryTest, async (t) => {

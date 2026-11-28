@@ -97,7 +97,7 @@ test('ожидания: недопустимое действие и пусто�
   assert.equal(gate2.status, 400);
   assert.deepEqual((await fixture.core.getRun(fixture.runId))!.gates, before.gates);
   assert.equal((await fixture.core.getRun(fixture.runId))!.next, 'gate2');
-  assert.equal(withRunLock.mock.callCount(), 0);
+  assert.equal(withRunLock.mock.callCount(), 3);
 });
 
 test('ожидания: чужой прогон', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
@@ -179,7 +179,7 @@ test('ожидания: запоздалая форма прошлого гей�
   assert.equal(current.status, 'running');
   assert.equal(current.next, 'implement');
   assert.deepEqual(current.gates, []);
-  assert.equal(withRunLock.mock.callCount(), 0);
+  assert.equal(withRunLock.mock.callCount(), 2);
 });
 
 test('обзор: ожидания с причиной после рестарта', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {

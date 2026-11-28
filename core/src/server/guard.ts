@@ -75,7 +75,7 @@ export function createServerCore(opts: CoreOptions): ServerCore {
       if (prop === 'shutdown') return shutdown;
       if (prop === 'decideExpected')
         return (runId: string, expectedWaitId: string, command: ExpectedCommand) =>
-          accepted(() => decideExpected(orchestrator.kernel, runId, expectedWaitId, command));
+          accepted(() => decideExpected(orchestrator, runId, expectedWaitId, command));
       if (prop === 'stopActive') return (runId: string) => accepted(() => stopActive(orchestrator.kernel, runId));
       const value: unknown = Reflect.get(target, prop);
       if (typeof value !== 'function' || prop === 'constructor') return value;

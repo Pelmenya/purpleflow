@@ -6,7 +6,8 @@ import type { CoreApi } from '../model/api.js';
 import type { CoreEvent } from '../model/protocol.js';
 import { AccessError, CORE_ACCESS } from './access.js';
 import type { ServerConfig } from './config.js';
-import type { Host } from './host.js';
+import { InvalidDecisionError } from './decisions.js';
+import { HostRequestError, type Host } from './host.js';
 import { checkOrigin, readBody, rejectBody } from './session.js';
 
 const BODY_LIMIT = 32 * 1024 * 1024;
@@ -194,7 +195,7 @@ export function createBridgeHandler(
       send(res, 403, 'Запрещено');
       return true;
     }
-    if (!Object.hasOwn(CORE_ACCESS, coreMethod)) {
+    if (coreMethod !== 'runSnapshot' && !Object.hasOwn(CORE_ACCESS, coreMethod)) {
       send(res, 404, 'Не найдено');
       return true;
     }
@@ -205,22 +206,57 @@ export function createBridgeHandler(
     }
     if (body.kind === 'aborted') return true;
 
-    let args: unknown;
+    let parsed: unknown;
     try {
-      args = parse(body.body);
+      parsed = parse(body.body);
     } catch {
       send(res, 400, 'Некорректное тело');
       return true;
     }
-    if (!Array.isArray(args)) {
+    let args: unknown[];
+    let expectedWaitId: string | undefined;
+    let enveloped = false;
+    if (Array.isArray(parsed)) {
+      args = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const envelope = parsed as Record<string, unknown>;
+      if (!Array.isArray(envelope.args) || Object.keys(envelope).some((key) => key !== 'args' && key !== 'expectedWaitId')) {
+        send(res, 400, 'Некорректное тело');
+        return true;
+      }
+      enveloped = true;
+      args = envelope.args;
+      if (Object.hasOwn(envelope, 'expectedWaitId')) {
+        if (typeof envelope.expectedWaitId !== 'string' || envelope.expectedWaitId.length === 0) {
+          send(res, 400, 'Некорректное тело');
+          return true;
+        }
+        expectedWaitId = envelope.expectedWaitId;
+      }
+    } else {
+      send(res, 400, 'Некорректное тело');
+      return true;
+    }
+    const command = args[0] as { type?: string } | undefined;
+    const decision = coreMethod === 'dispatch' && /^gate\.(approve|reject|cancel|accept|answer|fix)$/.test(command?.type ?? '');
+    if (decision && (!enveloped || expectedWaitId === undefined)) {
+      sendCoreError(res, 409, 'wait-conflict', 'Ожидание изменилось, обновите снимок');
+      return true;
+    }
+    if ((!decision && expectedWaitId !== undefined) || (coreMethod === 'runSnapshot' && !enveloped)) {
       send(res, 400, 'Некорректное тело');
       return true;
     }
     try {
-      const result = await host.callCore(coreMethod as keyof CoreApi, args);
+      const result =
+        coreMethod === 'runSnapshot'
+          ? await host.readRunSnapshot(args[0] as string)
+          : await host.callCore(coreMethod as keyof CoreApi, args, expectedWaitId);
       sendValue(res, 200, { ok: true, result });
     } catch (error) {
-      if (error instanceof AccessError) sendCoreError(res, 403, error.code, error.message);
+      if (error instanceof HostRequestError) sendCoreError(res, error.status, error.code, error.message);
+      else if (error instanceof InvalidDecisionError) sendCoreError(res, 400, 'invalid', error.message);
+      else if (error instanceof AccessError) sendCoreError(res, 403, error.code, error.message);
       else if (error instanceof ShuttingDownError) sendCoreError(res, 503, 'shutting-down', error.message);
       else sendCoreError(res, 200, 'error', error instanceof Error ? error.message : String(error));
     }
