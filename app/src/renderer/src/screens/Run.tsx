@@ -242,6 +242,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
               value={view}
               onChange={(v) => {
                 setView(v);
+                if (v === 'timeline' || v === 'log') go({ name: 'run', runId, ...(v === 'log' ? { tab: 'log' } : {}) });
                 if (v !== 'timeline') d.reset();
               }}
               items={[

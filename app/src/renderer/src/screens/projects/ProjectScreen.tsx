@@ -21,8 +21,12 @@ export function ProjectScreen({ path, initialTab }: { path: string; initialTab?:
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
-    if (initialTab) setTab(initialTab);
+    setTab(initialTab ?? 'overview');
   }, [initialTab]);
+  const selectTab = (next: ProjectTab) => {
+    setTab(next);
+    go({ name: 'project', path, tab: next });
+  };
 
   const reload = () =>
     loadProject(path)
@@ -57,7 +61,7 @@ export function ProjectScreen({ path, initialTab }: { path: string; initialTab?:
         <PillTabs<ProjectTab>
           className="tabs"
           value={tab}
-          onChange={setTab}
+          onChange={selectTab}
           items={[
             { id: 'overview', label: 'Обзор' },
             {
@@ -88,7 +92,7 @@ export function ProjectScreen({ path, initialTab }: { path: string; initialTab?:
             <>
               {(tab === 'overview' || !repo) && (
                 <div className="project-tab step-enter">
-                  <Overview p={p} onTab={setTab} onReload={() => void reload()} />
+                  <Overview p={p} onTab={selectTab} onReload={() => void reload()} />
                 </div>
               )}
               {/* Команды живут и на других вкладках: иначе несохранённые правки терялись бы при переключении. */}
