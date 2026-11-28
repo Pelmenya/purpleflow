@@ -1,5 +1,17 @@
 // Контракт IPC: мост окна (preload), сообщения main ↔ utilityProcess ядра. Сам API ядра — CoreApi в @purpleflow/core.
-import type { CoreApi, AgentKind, ChangeDocs, CoreCommand, DiffFile, Efforts, Models, CoreEvent, Role, RunFile, ToolName } from '@purpleflow/core';
+import type {
+  CoreApi,
+  AgentKind,
+  ChangeDocs,
+  CoreCommand,
+  DiffFile,
+  Efforts,
+  Models,
+  CoreEvent,
+  Role,
+  RunFile,
+  ToolName,
+} from '@purpleflow/core';
 import type { UpdateState } from './update';
 import type { ProxyModels } from './models';
 import type { Release } from './releases';

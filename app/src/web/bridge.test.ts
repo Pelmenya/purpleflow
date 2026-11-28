@@ -105,8 +105,7 @@ test('веб-мост и WEB_BRIDGE_PLAN содержат одинаковые �
 });
 
 test('webRun.readSnapshot повторяет изменившийся снимок и сдаётся после трёх попыток', async () => {
-  const conflict = () =>
-    devalueResponse({ ok: false, error: { code: 'snapshot-changed', message: 'Снимок изменился' } }, 409);
+  const conflict = () => devalueResponse({ ok: false, error: { code: 'snapshot-changed', message: 'Снимок изменился' } }, 409);
   const snapshot = { run: { id: 'r1', waitId: 'w1' }, docs: null, diff: null };
   const recovered = fixture(async () => conflict());
   const responses = [conflict(), conflict(), devalueResponse({ ok: true, result: snapshot })];
