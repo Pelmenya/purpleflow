@@ -13,7 +13,8 @@ import type { ServerConfig } from './server/config.js';
 import { startHost } from './server/host.js';
 import { createServerApp } from './server/main.js';
 import { hashSecret } from './server/secret.js';
-import { Browser, listen, makeServerStand, serverTestsSkip } from './server-testkit.test.js';
+import { Browser, coreValue, listen, makeServerStand, makeWebDir, postDecision, serverTestsSkip } from './server-testkit.test.js';
+import type { RunFile } from './types.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CHECKOUT = ROOT.replace(/[\\/]$/, '');
@@ -33,6 +34,7 @@ function installConfig(dir: string, dataDir = path.join(dir, 'service-data')) {
     publicOrigin: 'https://purpleflow.example.com',
     port: 4173,
     secretFile: path.join(dir, 'secret'),
+    webDir: makeWebDir(),
     settings: {
       toolPaths: {
         claude: path.join(dir, 'bin', 'claude'),
@@ -281,27 +283,26 @@ async function startRun(browser: Browser, origin: string): Promise<string> {
     body: new URLSearchParams({ submissionId, task: 'Добавь mul' }),
   });
   assert.equal(started.status, 303);
-  const route = started.headers.get('location');
-  assert.ok(route && route.startsWith('/legacy/runs/'));
-  return route;
+  const runId = started.headers.get('location')?.split('/').at(-1);
+  assert.ok(runId);
+  return `/runs/${runId}`;
 }
 
-async function waitForPlan(browser: Browser, origin: string, route: string): Promise<void> {
+async function waitForPlan(browser: Browser, origin: string, route: string): Promise<RunFile> {
+  const runId = route.split('/').at(-1)!;
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const response = await browser.request(origin, route);
-    assert.equal(response.status, 200);
-    const text = await response.text();
-    if (text.includes('data-status="waiting"') && text.includes('<dt>Стадия</dt><dd>gate1</dd>')) return;
-    if (text.includes('data-status="stopped"')) throw new Error(`Прогон остановился до gate1: ${text}`);
-    if (Date.now() > deadline) throw new Error(`Прогон не дошёл до gate1: ${text}`);
+    const run = await coreValue<RunFile | null>(browser, origin, 'getRun', [runId]);
+    if (run?.status === 'waiting' && run.next === 'gate1') return run;
+    if (run?.status === 'stopped') throw new Error(`Прогон остановился до gate1: ${run.message ?? ''}`);
+    if (Date.now() > deadline) throw new Error(`Прогон не дошёл до gate1: ${JSON.stringify(run)}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
 test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const stand = makeServerStand();
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true }));
+  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const port = await freePort();
   const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
   config.port = port;
@@ -311,7 +312,10 @@ test('собранная служба: глубокая ссылка через 
   const owner = new Browser();
   assert.equal((await owner.login(origin)).status, 303);
   const runRoute = await startRun(owner, origin);
-  await waitForPlan(owner, origin, runRoute);
+  const gate1 = await waitForPlan(owner, origin, runRoute);
+  const runId = runRoute.split('/').at(-1)!;
+  const decided = await postDecision(owner, origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' });
+  assert.equal(decided.status, 200);
   assert.ok(fs.readFileSync(stand.fakeLog, 'utf8').trim());
 
   const anonymous = new Browser();
@@ -324,7 +328,9 @@ test('собранная служба: глубокая ссылка через 
   const entered = await anonymous.login(origin, returnTo!);
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get('location'), runRoute);
-  assert.equal((await anonymous.request(origin, runRoute)).status, 200);
+  const enteredPage = await anonymous.request(origin, runRoute);
+  assert.equal(enteredPage.status, 200);
+  assert.match(await enteredPage.text(), /id="root"/);
 
   const loggedOut = await anonymous.request(origin, '/logout', { method: 'POST' });
   assert.equal(loggedOut.status, 303);
@@ -336,12 +342,14 @@ test('собранная служба: глубокая ссылка через 
   const reentered = await anonymous.login(origin, runRoute);
   assert.equal(reentered.status, 303);
   assert.equal(reentered.headers.get('location'), runRoute);
-  assert.equal((await anonymous.request(origin, runRoute)).status, 200);
+  const reenteredPage = await anonymous.request(origin, runRoute);
+  assert.equal(reenteredPage.status, 200);
+  assert.match(await reenteredPage.text(), /id="root"/);
 });
 
 test('истёкший вход возвращает к тому же прогону', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const stand = makeServerStand();
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true }));
+  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const config = loadServerConfig(stand.configFile);
   let currentTime = Date.now();
   const host = await startHost({

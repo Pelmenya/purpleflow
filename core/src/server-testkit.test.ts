@@ -135,7 +135,12 @@ export async function coreValue<T>(browser: Pick<Browser, 'request'>, origin: st
   return reply.result;
 }
 
-export function postDecision(browser: Pick<Browser, 'request'>, origin: string, runId: string, fields: Record<string, string>): Promise<Response> {
+export function postDecision(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  runId: string,
+  fields: Record<string, string>,
+): Promise<Response> {
   const answers: { q: string; a: string }[] = [];
   for (const [key, value] of Object.entries(fields)) {
     const match = /^answers\[(\d+)]\[(q|a)]$/.exec(key);
@@ -417,10 +422,18 @@ export async function spawnService(stand: ReturnType<typeof makeServerStand>): P
   origin: string;
   stop: () => Promise<void>;
 }> {
+  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
+  const reservation = http.createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const address = reservation.address();
+  assert.ok(address && typeof address === 'object');
+  config.port = address.port;
+  await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
+  fs.writeFileSync(stand.configFile, JSON.stringify(config));
   const proc = spawn(process.execPath, [path.join(ROOT, 'core', 'dist', 'server', 'main.js'), '--config', stand.configFile], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
   const origin = `http://127.0.0.1:${config.port}`;
   let output = '';
   proc.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));

@@ -115,6 +115,26 @@ test('renderAcceptance: последняя запись, экранирован�
   const empty = renderAcceptance({ ...run, tests: [], reviews: [] }, [], 'shown-wait');
   assert.match(empty, /Проверка не запускалась/);
   assert.match(empty, /Ревью не было/);
+
+  const review = renderAcceptance(
+    {
+      ...run,
+      next: 'implement',
+      mode: 'review',
+      message: 'Собственная причина',
+      tests: [{ at: '3', command: 'проверка', passed: false, exitCode: null, durationMs: 1, output: 'ошибка' }],
+      reviews: [{ at: '3', blocking: [], notes: [] }],
+    },
+    [{ path: 'src/math.js', status: 'M', original: 'было', modified: 'стало' }],
+    'shown-wait',
+  );
+  assert.match(review, /Собственная причина/);
+  assert.match(review, /Не пройдена/);
+  assert.match(review, /было/);
+  assert.match(review, /стало/);
+  assert.match(review, /Нет замечаний\./);
+  assert.match(review, /Завершить разбор/);
+  assert.ok(!review.includes('value="reject"'));
 });
 
 test('приёмка: дифф меняется во время чтения', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {

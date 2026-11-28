@@ -46,7 +46,10 @@ test('ожидания: две сессии на одном gate1 — одно �
   const fresh = await coreValue<RunFile | null>(second, origin, 'getRun', [runId]);
   assert.notEqual(fresh?.status, 'waiting');
   assert.notEqual(fresh?.next, 'gate1');
-  assert.deepEqual(fresh?.gates.map((gate) => gate.gate), ['gate1']);
+  assert.deepEqual(
+    fresh?.gates.map((gate) => gate.gate),
+    ['gate1'],
+  );
 });
 
 async function waitingFixture(t: TestContext) {
@@ -125,8 +128,10 @@ test('ожидания: чужой прогон', { skip: serverTestsSkip, timeo
   assert.equal(fs.readFileSync(runFile, 'utf8'), saved);
 });
 
-test('ожидания: старый waitId после возврата на gate1', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+test('ожидания: старый waitId второй сессии после возврата на gate1', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const fixture = await waitingFixture(t);
+  const second = new Browser();
+  assert.equal((await second.login(fixture.origin)).status, 303);
   const rejected = await postDecision(fixture.browser, fixture.origin, fixture.runId, {
     expectedWaitId: fixture.waiting.waitId!,
     action: 'reject',
@@ -137,15 +142,18 @@ test('ожидания: старый waitId после возврата на gat
   assert.ok(returned.waitId);
   assert.notEqual(returned.waitId, fixture.waiting.waitId);
 
-  const stale = await postDecision(fixture.browser, fixture.origin, fixture.runId, {
+  const stale = await postDecision(second, fixture.origin, fixture.runId, {
     expectedWaitId: fixture.waiting.waitId!,
     action: 'approve',
   });
   assert.equal(stale.status, 409);
-  const current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [fixture.runId]);
+  const current = await coreValue<RunFile | null>(second, fixture.origin, 'getRun', [fixture.runId]);
   assert.equal(current?.waitId, returned.waitId);
   assert.equal(current?.next, 'gate1');
-  assert.deepEqual(current?.gates.map((gate) => gate.gate), ['gate1']);
+  assert.deepEqual(
+    current?.gates.map((gate) => gate.gate),
+    ['gate1'],
+  );
 });
 
 test('ожидания: запоздалое решение прошлого гейта — 409, а не 400', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
