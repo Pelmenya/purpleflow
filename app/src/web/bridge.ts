@@ -125,26 +125,25 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     return source;
   }
 
+  async function callCore<T>(method: string, body: unknown): Promise<T> {
+    const response = await request(`/api/core/${method}`, { method: 'POST', body: stringify(body) });
+    let reply: CoreReply;
+    try {
+      reply = parse(await response.text()) as CoreReply;
+    } catch {
+      throw new ServiceError(response.status);
+    }
+    if (reply?.ok === true && 'result' in reply) return reply.result as T;
+    if (reply?.ok === false && typeof reply.error?.message === 'string') {
+      const error = new Error(reply.error.message) as Error & { code?: string };
+      error.code = reply.error.code;
+      throw error;
+    }
+    throw new ServiceError(response.status);
+  }
+
   const core = Object.fromEntries(
-    coreMethodNames.map((method) => [
-      method,
-      async (...args: unknown[]) => {
-        const response = await request(`/api/core/${method}`, { method: 'POST', body: stringify(args) });
-        let reply: CoreReply;
-        try {
-          reply = parse(await response.text()) as CoreReply;
-        } catch {
-          throw new ServiceError(response.status);
-        }
-        if (reply?.ok === true && 'result' in reply) return reply.result;
-        if (reply?.ok === false && typeof reply.error?.message === 'string') {
-          const error = new Error(reply.error.message) as Error & { code?: string };
-          error.code = reply.error.code;
-          throw error;
-        }
-        throw new ServiceError(response.status);
-      },
-    ]),
+    coreMethodNames.map((method) => [method, async (...args: unknown[]) => callCore(method, args)]),
   ) as unknown as CoreApi;
 
   const unavailable = (phase: number) => async (): Promise<never> => {
@@ -160,6 +159,20 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     web: true,
     reportsErrors: false,
     core,
+    webRun: {
+      async readSnapshot(runId) {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await callCore('runSnapshot', { args: [runId] });
+          } catch (error) {
+            if (attempt === 3 || (error as Error & { code?: string }).code !== 'snapshot-changed') throw error;
+          }
+        }
+      },
+      decide(command, { expectedWaitId }) {
+        return callCore('dispatch', { args: [command], expectedWaitId });
+      },
+    },
     onEvent(fn) {
       eventSource();
       subscribers.add(fn);

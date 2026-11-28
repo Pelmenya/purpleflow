@@ -104,6 +104,35 @@ test('веб-мост и WEB_BRIDGE_PLAN содержат одинаковые �
   );
 });
 
+test('webRun.readSnapshot повторяет изменившийся снимок и сдаётся после трёх попыток', async () => {
+  const conflict = () =>
+    devalueResponse({ ok: false, error: { code: 'snapshot-changed', message: 'Снимок изменился' } }, 409);
+  const snapshot = { run: { id: 'r1', waitId: 'w1' }, docs: null, diff: null };
+  const recovered = fixture(async () => conflict());
+  const responses = [conflict(), conflict(), devalueResponse({ ok: true, result: snapshot })];
+  const eventual = fixture(async () => responses.shift()!);
+
+  await assert.rejects(recovered.bridge.webRun!.readSnapshot('r1'), (error: unknown) => {
+    assert.equal((error as Error & { code?: string }).code, 'snapshot-changed');
+    return true;
+  });
+  assert.equal(recovered.requests.length, 3);
+  assert.deepEqual(await eventual.bridge.webRun!.readSnapshot('r1'), snapshot);
+  assert.equal(eventual.requests.length, 3);
+  assert.equal(eventual.requests[0].url, '/api/core/runSnapshot');
+  assert.equal(eventual.requests[0].init?.body, stringify({ args: ['r1'] }));
+});
+
+test('webRun.decide отправляет ожидаемую версию, оба пути отмечены серверными', async () => {
+  const { bridge, requests } = fixture(async () => devalueResponse({ ok: true, result: { runId: 'r1' } }));
+  const command = { type: 'gate.approve', runId: 'r1' } as const;
+  assert.deepEqual(await bridge.webRun!.decide(command, { expectedWaitId: 'w1' }), { runId: 'r1' });
+  assert.equal(requests[0].url, '/api/core/dispatch');
+  assert.equal(requests[0].init?.body, stringify({ args: [command], expectedWaitId: 'w1' }));
+  assert.equal(WEB_BRIDGE_PLAN['webRun.readSnapshot'].kind, 'server');
+  assert.equal(WEB_BRIDGE_PLAN['webRun.decide'].kind, 'server');
+});
+
 test('core.getRun отправляет devalue и возвращает результат службы', async () => {
   const { bridge, requests } = fixture(async () => devalueResponse({ ok: true, result: { id: 'r1' } }));
   assert.deepEqual(await bridge.core.getRun('r1'), { id: 'r1' });

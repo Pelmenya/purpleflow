@@ -9,6 +9,8 @@ export const WEB_BRIDGE_PLAN = {
   platform: { kind: 'browser' },
   material: { kind: 'browser' },
   onEvent: { kind: 'server' },
+  'webRun.readSnapshot': { kind: 'server' },
+  'webRun.decide': { kind: 'server' },
   'settings.get': { kind: 'server' },
   'settings.set': { kind: 'unavailable', phase: 7 },
   'settings.encryptionAvailable': { kind: 'unavailable', phase: 7 },
