@@ -232,7 +232,8 @@ test('поток: чат без проекта получает busy и заве
     release();
     const finished = await nextUpdate(
       (event) =>
-        !event.busy && event.chat.messages.some((message) => message.role === 'assistant' && !message.pending && message.text === 'Готовый ответ'),
+        !event.busy &&
+        event.chat.messages.some((message) => message.role === 'assistant' && !message.pending && message.text === 'Готовый ответ'),
     );
     assert.equal(finished.busy, false);
   } finally {
