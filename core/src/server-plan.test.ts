@@ -259,7 +259,7 @@ test('план: документы и версия из одного снимк�
   assert.equal(unstableDocsCalls, 3);
 });
 
-test('лимит: снимок не смешивает версии ожидания', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+test('лимит: снимок отклоняет смену версии ожидания', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const fixture = await browserFixture(t);
   const run = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'limit',
@@ -268,11 +268,27 @@ test('лимит: снимок не смешивает версии ожидан
     implAttemptsLimit: 3,
     message: 'Причина A',
   });
+  const store = fixture.core.kernel.store;
+  const load = store.load.bind(store);
+  let reads = 0;
+  t.mock.method(store, 'load', (id: string) => {
+    const current = load(id);
+    if (id !== run.id || !current) return current;
+    reads++;
+    if (reads === 1) return current;
+    return { ...current, waitId: 'WAIT-C', implAttemptsUsed: 3, message: 'Причина C' };
+  });
+
+  const changed = await postCore(fixture.browser, fixture.origin, 'runSnapshot', { args: [run.id] });
+  assert.equal(changed.status, 409);
+  const reply = await readCore(changed);
+  assert.equal(reply.ok, false);
+  if (!reply.ok) assert.equal(reply.error.code, 'snapshot-changed');
 
   const snapshot = await runSnapshot(fixture.browser, fixture.origin, run.id);
-  assert.equal(snapshot.run.waitId, 'WAIT-A');
-  assert.equal(snapshot.run.message, 'Причина A');
-  assert.equal(snapshot.run.implAttemptsUsed, 1);
+  assert.equal(snapshot.run.waitId, 'WAIT-C');
+  assert.equal(snapshot.run.message, 'Причина C');
+  assert.equal(snapshot.run.implAttemptsUsed, 3);
   assert.equal(snapshot.run.implAttemptsLimit, 3);
 });
 
