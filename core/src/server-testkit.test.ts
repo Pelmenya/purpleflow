@@ -10,6 +10,7 @@ import type { TestContext } from 'node:test';
 import { emptyUsage, type AgentResult } from './agents/common.js';
 import { loadLoginShellEnv, prependPath } from './env.js';
 import type { CoreSettings, GateId, RunFile } from './types.js';
+import type { CoreCommand } from './model/protocol.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { CoreOptions } from './runtime.js';
 import type { ServerConfig, ServerProject } from './server/config.js';
@@ -23,6 +24,13 @@ const env = prependPath(loadLoginShellEnv(), path.join(ROOT, 'node_modules', '.b
 export const PUBLIC_ORIGIN = 'https://purpleflow.example';
 const SECRET = 'секрет владельца';
 
+export function makeWebDir(): string {
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-web-'));
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
+  fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход</body></html>');
+  return webDir;
+}
+
 export function configFor(dataDir: string, project: ServerProject, settings?: CoreSettings): ServerConfig {
   const secretFile = path.join(dataDir, 'secret');
   if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, hashSecret(SECRET), { mode: 0o600 });
@@ -33,6 +41,7 @@ export function configFor(dataDir: string, project: ServerProject, settings?: Co
     publicOrigin: PUBLIC_ORIGIN,
     port: 0,
     secretFile,
+    webDir: makeWebDir(),
     settings: settings ?? {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -98,12 +107,51 @@ export class Browser {
   }
 }
 
-export function postDecision(browser: Browser, origin: string, runId: string, fields: Record<string, string>): Promise<Response> {
-  return browser.request(origin, `/legacy/runs/${runId}/decision`, {
+export type CoreReply<T = unknown> = { ok: true; result: T } | { ok: false; error: { code: string; message: string } };
+
+export async function postCore(browser: Pick<Browser, 'request'>, origin: string, method: string, body: unknown = []): Promise<Response> {
+  return browser.request(origin, `/api/core/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(fields),
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', Origin: PUBLIC_ORIGIN },
+    body: await (await import('devalue')).stringify(body),
   });
+}
+
+export async function readCore<T>(response: Response): Promise<CoreReply<T>> {
+  return (await import('devalue')).parse(await response.text()) as CoreReply<T>;
+}
+
+export async function coreValue<T>(browser: Pick<Browser, 'request'>, origin: string, method: string, args: unknown[] = []): Promise<T> {
+  const response = await postCore(browser, origin, method, { args });
+  assert.equal(response.status, 200);
+  const reply = await readCore<T>(response);
+  if (!reply.ok) assert.fail(`Мост ${method}: ${reply.error.code}: ${reply.error.message}`);
+  return reply.result;
+}
+
+export function postDecision(browser: Pick<Browser, 'request'>, origin: string, runId: string, fields: Record<string, string>): Promise<Response> {
+  const answers: { q: string; a: string }[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    const match = /^answers\[(\d+)]\[(q|a)]$/.exec(key);
+    if (!match) continue;
+    const index = Number(match[1]);
+    answers[index] ??= { q: '', a: '' };
+    answers[index][match[2] as 'q' | 'a'] = value;
+  }
+  let command: CoreCommand;
+  if (fields.action === 'answer' || fields.action === 'skip') {
+    command = { type: 'gate.answer', runId, answers: fields.action === 'answer' ? answers : [] };
+  } else if (fields.action === 'approve') {
+    command = { type: 'gate.approve', runId, comment: fields.comment };
+  } else if (fields.action === 'reject') {
+    command = { type: 'gate.reject', runId, comment: fields.comment ?? '' };
+  } else if (fields.action === 'cancel') {
+    command = { type: 'gate.cancel', runId };
+  } else {
+    throw new Error(`Неизвестное действие: ${fields.action}`);
+  }
+  assert.ok(fields.expectedWaitId);
+  return postCore(browser, origin, 'dispatch', { args: [command], expectedWaitId: fields.expectedWaitId });
 }
 
 export const hasOpenspec = (() => {
@@ -286,6 +334,7 @@ export function makeServerStand(opts: { testCommand?: string } = {}) {
       publicOrigin: PUBLIC_ORIGIN,
       port: 43_210,
       secretFile,
+      webDir: makeWebDir(),
       settings: {
         toolPaths: { claude, openspec: path.join(ROOT, 'node_modules', '.bin', 'openspec') },
         agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },

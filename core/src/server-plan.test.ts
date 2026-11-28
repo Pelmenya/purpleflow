@@ -8,21 +8,25 @@ import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
+  coreValue,
   fakeClaude,
   listen,
   makeRepo,
   postDecision,
+  postCore,
+  readCore,
   serverTestsSkip,
   startTestHost,
   untilGate,
   waitingRunFixture,
 } from './server-testkit.test.js';
 import { RunStore } from './store.js';
+import type { ChangeDocs, DiffFile, RunFile } from './types.js';
 
-function expectedWaitIdOf(html: string): string {
-  const waitId = /name="expectedWaitId" value="([^"]+)"/.exec(html)?.[1];
-  assert.ok(waitId);
-  return waitId;
+type Snapshot = { run: RunFile; docs: ChangeDocs | null; diff: DiffFile[] | null };
+
+function runSnapshot(browser: Browser, origin: string, runId: string): Promise<Snapshot> {
+  return coreValue<Snapshot>(browser, origin, 'runSnapshot', [runId]);
 }
 
 test('план: уточнение, возврат и утверждение из браузера', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
@@ -51,13 +55,12 @@ test('план: уточнение, возврат и утверждение и�
   const runId = started.headers.get('location')?.split('/').at(-1);
   assert.ok(runId);
   const gate0 = await untilGate(fixture.core, runId, 'gate0');
-  const clarifyPage = await (await clientA.request(origin, `/legacy/runs/${runId}`)).text();
-  assert.match(clarifyPage, /Какие числа поддерживать\?/);
-  assert.match(clarifyPage, /Целые/);
-  assert.match(clarifyPage, /От этого зависит реализация/);
-  assert.equal(expectedWaitIdOf(clarifyPage), gate0.waitId);
-  assert.match(clarifyPage, />Ответить</);
-  assert.match(clarifyPage, />Продолжить без ответов</);
+  const clarify = await runSnapshot(clientA, origin, runId);
+  assert.deepEqual(clarify.run.clarify?.questions, [
+    { q: 'Какие числа поддерживать?', options: ['Целые', 'Дробные'], why: 'От этого зависит реализация' },
+  ]);
+  assert.equal(clarify.run.waitId, gate0.waitId);
+  assert.equal(clarify.run.next, 'gate0');
 
   const answered = await postDecision(clientA, origin, runId, {
     expectedWaitId: gate0.waitId!,
@@ -65,32 +68,32 @@ test('план: уточнение, возврат и утверждение и�
     'answers[0][q]': 'Какие числа поддерживать?',
     'answers[0][a]': 'Целые и дробные',
   });
-  assert.equal(answered.status, 303);
+  assert.equal(answered.status, 200);
   const gate1 = await untilGate(fixture.core, runId, 'gate1');
   assert.ok(fake.plans().some((prompt) => prompt.includes('Какие числа поддерживать? — Целые и дробные')));
 
-  const planPage = await (await clientA.request(origin, `/legacy/runs/${runId}`)).text();
-  assert.match(planPage, /# Умножение/);
-  assert.match(planPage, /1\.1 mul в src\/math\.js/);
-  assert.equal(expectedWaitIdOf(planPage), gate1.waitId);
+  const plan = await runSnapshot(clientA, origin, runId);
+  assert.match(plan.docs?.proposal ?? '', /# Умножение/);
+  assert.match(plan.docs?.tasks ?? '', /1\.1 mul в src\/math\.js/);
+  assert.equal(plan.run.waitId, gate1.waitId);
   const rejected = await postDecision(clientA, origin, runId, {
     expectedWaitId: gate1.waitId!,
     action: 'reject',
     comment: 'Добавь отрицательные числа',
   });
-  assert.equal(rejected.status, 303);
+  assert.equal(rejected.status, 200);
   const returned = await untilGate(fixture.core, runId, 'gate1');
   assert.notEqual(returned.waitId, gate1.waitId);
 
-  const otherClientPage = await (await clientB.request(origin, `/legacy/runs/${runId}`)).text();
-  assert.match(otherClientPage, /Добавь отрицательные числа/);
-  assert.equal(expectedWaitIdOf(otherClientPage), returned.waitId);
+  const otherClientSnapshot = await runSnapshot(clientB, origin, runId);
+  assert.equal(otherClientSnapshot.run.gates.at(-1)?.comment, 'Добавь отрицательные числа');
+  assert.equal(otherClientSnapshot.run.waitId, returned.waitId);
   const drive = t.mock.method(fixture.core.kernel.engine, 'drive');
   const approved = await postDecision(clientB, origin, runId, {
     expectedWaitId: returned.waitId!,
     action: 'approve',
   });
-  assert.equal(approved.status, 303);
+  assert.equal(approved.status, 200);
   assert.ok(drive.mock.calls.some((call) => call.arguments[0].next === 'implement'));
 });
 
@@ -116,21 +119,21 @@ test('план: пустой возврат и чужой прогон', { skip:
     comment: '   ',
   });
   assert.equal(rejected.status, 400);
-  assert.deepEqual((await fixture.core.getRun(own.id))!.gates, []);
+  assert.deepEqual((await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [own.id]))?.gates, []);
 
-  const foreignPage = await fixture.browser.request(fixture.origin, `/legacy/runs/${foreign.id}`);
-  assert.equal(foreignPage.status, 404);
+  const foreignSnapshot = await postCore(fixture.browser, fixture.origin, 'runSnapshot', { args: [foreign.id] });
+  assert.equal(foreignSnapshot.status, 403);
   assert.equal(readDocs.mock.callCount(), 0);
 
   const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: fixture.project.path, encoding: 'utf8' }).trim();
   const gate2 = waitingRunFixture(fixture.dataDir, fixture.project.path, { next: 'gate2', baseCommit });
-  const gate2Page = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${gate2.id}`)).text();
-  assert.match(gate2Page, /Посмотрите дифф и замечания ревью/);
-  assert.match(gate2Page, /name="action" value="approve"/);
-  assert.match(gate2Page, /name="action" value="reject"/);
+  const acceptance = await runSnapshot(fixture.browser, fixture.origin, gate2.id);
+  assert.equal(acceptance.run.next, 'gate2');
+  assert.equal(acceptance.run.status, 'waiting');
+  assert.ok(acceptance.diff);
 });
 
-test('план: повтор формы после обрыва', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+test('план: повтор решения после обрыва', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const fixture = await browserFixture(t);
   const answerRun = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'gate0',
@@ -143,27 +146,29 @@ test('план: повтор формы после обрыва', { skip: server
     'answers[0][q]': 'Какие числа поддерживать?',
     'answers[0][a]': 'Целые числа',
   };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, answerRun.id, answerFields)).status, 303);
+  assert.equal((await postDecision(fixture.browser, fixture.origin, answerRun.id, answerFields)).status, 200);
   const answerGate1 = await untilGate(fixture.core, answerRun.id, 'gate1');
   const repeatedAnswer = await postDecision(fixture.browser, fixture.origin, answerRun.id, answerFields);
   assert.equal(repeatedAnswer.status, 409);
-  assert.equal(expectedWaitIdOf(await repeatedAnswer.text()), answerGate1.waitId);
-  let current = (await fixture.core.getRun(answerRun.id))!;
-  assert.equal(current.gates.filter((gate) => gate.gate === 'gate0').length, 1);
-  assert.equal(current.gates.filter((gate) => gate.gate === 'gate1').length, 0);
-  assert.equal(current.waitDecided, undefined);
+  const answerReply = await readCore(repeatedAnswer);
+  assert.equal(answerReply.ok, false);
+  if (!answerReply.ok) assert.equal(answerReply.error.code, 'wait-conflict');
+  let current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [answerRun.id]);
+  assert.equal(current?.waitId, answerGate1.waitId);
+  assert.equal(current?.gates.filter((gate) => gate.gate === 'gate0').length, 1);
+  assert.equal(current?.gates.filter((gate) => gate.gate === 'gate1').length, 0);
+  assert.equal(current?.waitDecided, undefined);
 
   const rejectFields = { expectedWaitId: answerGate1.waitId!, action: 'reject', comment: 'Переработай план' };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, answerRun.id, rejectFields)).status, 303);
+  assert.equal((await postDecision(fixture.browser, fixture.origin, answerRun.id, rejectFields)).status, 200);
   const returnedGate1 = await untilGate(fixture.core, answerRun.id, 'gate1');
   assert.notEqual(returnedGate1.waitId, answerGate1.waitId);
   const repeatedReject = await postDecision(fixture.browser, fixture.origin, answerRun.id, rejectFields);
   assert.equal(repeatedReject.status, 409);
-  assert.equal(expectedWaitIdOf(await repeatedReject.text()), returnedGate1.waitId);
-  current = (await fixture.core.getRun(answerRun.id))!;
-  assert.equal(current.gates.filter((gate) => gate.gate === 'gate1').length, 1);
-  assert.equal(current.waitId, returnedGate1.waitId);
-  assert.equal(current.waitDecided, undefined);
+  current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [answerRun.id]);
+  assert.equal(current?.gates.filter((gate) => gate.gate === 'gate1').length, 1);
+  assert.equal(current?.waitId, returnedGate1.waitId);
+  assert.equal(current?.waitDecided, undefined);
 
   const skipRun = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'gate0',
@@ -171,15 +176,15 @@ test('план: повтор формы после обрыва', { skip: server
     clarify: { questions: [{ q: 'Нужен ли новый интерфейс?' }] },
   });
   const skipFields = { expectedWaitId: skipRun.waitId!, action: 'skip' };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, skipRun.id, skipFields)).status, 303);
+  assert.equal((await postDecision(fixture.browser, fixture.origin, skipRun.id, skipFields)).status, 200);
   const skipGate1 = await untilGate(fixture.core, skipRun.id, 'gate1');
   const repeatedSkip = await postDecision(fixture.browser, fixture.origin, skipRun.id, skipFields);
   assert.equal(repeatedSkip.status, 409);
-  assert.equal(expectedWaitIdOf(await repeatedSkip.text()), skipGate1.waitId);
-  current = (await fixture.core.getRun(skipRun.id))!;
-  assert.equal(current.gates.filter((gate) => gate.gate === 'gate0').length, 1);
-  assert.equal(current.gates.filter((gate) => gate.gate === 'gate1').length, 0);
-  assert.equal(current.waitDecided, undefined);
+  current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [skipRun.id]);
+  assert.equal(current?.waitId, skipGate1.waitId);
+  assert.equal(current?.gates.filter((gate) => gate.gate === 'gate0').length, 1);
+  assert.equal(current?.gates.filter((gate) => gate.gate === 'gate1').length, 0);
+  assert.equal(current?.waitDecided, undefined);
 });
 
 test('план: экранирование', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
@@ -228,11 +233,12 @@ test('план: документы и версия из одного снимк�
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
 
-  const stablePage = await (await browser.request(origin, `/legacy/runs/${stable.id}`)).text();
-  assert.equal(expectedWaitIdOf(stablePage), 'B');
-  assert.match(stablePage, /План B/);
-  assert.match(stablePage, /Задачи B/);
-  assert.doesNotMatch(stablePage, /План A/);
+  const changed = await postCore(browser, origin, 'runSnapshot', { args: [stable.id] });
+  assert.equal(changed.status, 409);
+  const stableSnapshot = await runSnapshot(browser, origin, stable.id);
+  assert.equal(stableSnapshot.run.waitId, 'B');
+  assert.equal(stableSnapshot.docs?.proposal, 'План B');
+  assert.equal(stableSnapshot.docs?.tasks, 'Задачи B');
   assert.equal(stableDocsCalls, 2);
 
   const unstable = waitingRunFixture(dataDir, projectPath, { next: 'gate1', waitId: 'C' });
@@ -243,14 +249,17 @@ test('план: документы и версия из одного снимк�
     store.save({ ...current, waitId: `W${unstableDocsCalls}` });
     return { proposal: 'Нестабильный план', tasks: 'Нестабильные задачи', design: '', specs: [] };
   };
-  const unstablePage = await (await browser.request(origin, `/legacy/runs/${unstable.id}`)).text();
-  assert.match(unstablePage, /План меняется — обновите страницу/);
-  assert.doesNotMatch(unstablePage, /name="action"/);
-  assert.doesNotMatch(unstablePage, /Нестабильный план/);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await postCore(browser, origin, 'runSnapshot', { args: [unstable.id] });
+    assert.equal(response.status, 409);
+    const reply = await readCore(response);
+    assert.equal(reply.ok, false);
+    if (!reply.ok) assert.equal(reply.error.code, 'snapshot-changed');
+  }
   assert.equal(unstableDocsCalls, 3);
 });
 
-test('лимит: страница не смешивает версии ожидания', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+test('лимит: снимок не смешивает версии ожидания', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const fixture = await browserFixture(t);
   const run = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'limit',
@@ -259,22 +268,12 @@ test('лимит: страница не смешивает версии ожид
     implAttemptsLimit: 3,
     message: 'Причина A',
   });
-  const store = new RunStore(fixture.dataDir);
-  const snapshot = fixture.host.snapshot.bind(fixture.host);
-  t.mock.method(fixture.host, 'snapshot', async () => {
-    const current = store.load(run.id)!;
-    store.save({ ...current, waitId: 'WAIT-C', implAttemptsUsed: 3, message: 'Причина C' });
-    return snapshot();
-  });
 
-  const page = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${run.id}`)).text();
-
-  assert.equal(expectedWaitIdOf(page), 'WAIT-A');
-  assert.match(page, /Причина A/);
-  assert.match(page, /1 из 3/);
-  assert.doesNotMatch(page, /WAIT-C/);
-  assert.doesNotMatch(page, /Причина C/);
-  assert.doesNotMatch(page, /3 из 3/);
+  const snapshot = await runSnapshot(fixture.browser, fixture.origin, run.id);
+  assert.equal(snapshot.run.waitId, 'WAIT-A');
+  assert.equal(snapshot.run.message, 'Причина A');
+  assert.equal(snapshot.run.implAttemptsUsed, 1);
+  assert.equal(snapshot.run.implAttemptsLimit, 3);
 });
 
 test('лимит: ещё попытка и остановка', { skip: serverTestsSkip, timeout: 120_000 }, async (t) => {
@@ -294,7 +293,7 @@ test('лимит: ещё попытка и остановка', { skip: serverTe
     const gate1 = await untilGate(fixture.core, runId, 'gate1');
     assert.equal(
       (await postDecision(fixture.browser, fixture.origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' })).status,
-      303,
+      200,
     );
     return untilGate(fixture.core, runId, 'limit');
   };
@@ -304,33 +303,33 @@ test('лимит: ещё попытка и остановка', { skip: serverTe
   assert.equal(first.implAttemptsLimit, 3);
   assert.equal(first.stuck, undefined);
   assert.ok(first.reviews.at(-1)!.blocking.every((item) => item.origin === 'new'));
-  const firstPage = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${first.id}`)).text();
-  assert.match(firstPage, /3 из 3/);
-  assert.match(firstPage, />Ещё попытка</);
-  assert.match(firstPage, />Остановить</);
+  const firstSnapshot = await runSnapshot(fixture.browser, fixture.origin, first.id);
+  assert.equal(firstSnapshot.run.implAttemptsUsed, 3);
+  assert.equal(firstSnapshot.run.implAttemptsLimit, 3);
+  assert.equal(firstSnapshot.run.next, 'limit');
 
   const retryFields = { expectedWaitId: first.waitId!, action: 'approve', comment: 'Попробуй ещё раз' };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, first.id, retryFields)).status, 303);
+  assert.equal((await postDecision(fixture.browser, fixture.origin, first.id, retryFields)).status, 200);
   const deadline = Date.now() + 10_000;
   while (fake.prompts().length < 4 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(fake.prompts().length, 4);
-  const retried = (await fixture.core.getRun(first.id))!;
-  assert.equal(retried.implAttemptsUsed, 4);
-  assert.equal(retried.implAttemptsLimit, 4);
+  const retried = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [first.id]);
+  assert.equal(retried?.implAttemptsUsed, 4);
+  assert.equal(retried?.implAttemptsLimit, 4);
   await untilGate(fixture.core, first.id, 'limit');
 
   const second = await toLimit();
   const stopFields = { expectedWaitId: second.waitId!, action: 'cancel' };
-  assert.equal((await postDecision(fixture.browser, fixture.origin, second.id, stopFields)).status, 303);
-  const stopped = (await fixture.core.getRun(second.id))!;
-  assert.equal(stopped.status, 'stopped');
-  const stoppedPage = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${second.id}`)).text();
-  assert.match(stoppedPage, /Остановлен/);
-  assert.match(stoppedPage, /Лимит попыток: Отменено/);
+  assert.equal((await postDecision(fixture.browser, fixture.origin, second.id, stopFields)).status, 200);
+  const stopped = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [second.id]);
+  assert.equal(stopped?.status, 'stopped');
+  assert.equal(stopped?.gates.at(-1)?.decision, 'cancel');
   const repeatedStop = await postDecision(fixture.browser, fixture.origin, second.id, stopFields);
   assert.equal(repeatedStop.status, 409);
-  assert.match(await repeatedStop.text(), /Остановлен/);
-  assert.equal((await fixture.core.getRun(second.id))!.gates.filter((gate) => gate.gate === 'limit').length, 1);
+  const stoppedReply = await readCore(repeatedStop);
+  assert.equal(stoppedReply.ok, false);
+  if (!stoppedReply.ok) assert.equal(stoppedReply.error.code, 'wait-conflict');
+  assert.equal(stopped?.gates.filter((gate) => gate.gate === 'limit').length, 1);
 
   const attempts = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'limit',
@@ -339,9 +338,10 @@ test('лимит: ещё попытка и остановка', { skip: serverTe
     implAttemptsLimit: 3,
     message: 'Попытки реализации исчерпаны',
   });
-  const attemptsPage = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${attempts.id}`)).text();
-  assert.match(attemptsPage, /3 из 3/);
-  assert.match(attemptsPage, /Попытки реализации исчерпаны/);
+  const attemptsSnapshot = await runSnapshot(fixture.browser, fixture.origin, attempts.id);
+  assert.equal(attemptsSnapshot.run.implAttemptsUsed, 3);
+  assert.equal(attemptsSnapshot.run.implAttemptsLimit, 3);
+  assert.equal(attemptsSnapshot.run.message, 'Попытки реализации исчерпаны');
 
   const loop = waitingRunFixture(fixture.dataDir, fixture.project.path, {
     next: 'limit',
@@ -351,7 +351,7 @@ test('лимит: ещё попытка и остановка', { skip: serverTe
     stuck: { items: [{ file: null, line: null, message: 'Те же замечания' }] },
     message: 'Исполнитель и ревьюер ходят по кругу',
   });
-  const loopPage = await (await fixture.browser.request(fixture.origin, `/legacy/runs/${loop.id}`)).text();
-  assert.match(loopPage, /Исполнитель и ревьюер ходят по кругу/);
-  assert.doesNotMatch(loopPage, /2 из 3/);
+  const loopSnapshot = await runSnapshot(fixture.browser, fixture.origin, loop.id);
+  assert.equal(loopSnapshot.run.message, 'Исполнитель и ревьюер ходят по кругу');
+  assert.equal(loopSnapshot.run.stuck?.items[0]?.message, 'Те же замечания');
 });

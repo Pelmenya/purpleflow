@@ -10,11 +10,12 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { emptyUsage } from './agents/common.js';
 import type { ServerConfig } from './server/config.js';
-import { startHost, type Host, type HostSnapshot, type StartHostOptions } from './server/host.js';
+import { startHost, type Host, type StartHostOptions } from './server/host.js';
 import { createServerApp, startService } from './server/main.js';
 import { hashSecret } from './server/secret.js';
+import { coreValue, makeWebDir, postCore, readCore } from './server-testkit.test.js';
 import { RunStore } from './store.js';
-import type { RunFile } from './types.js';
+import type { ProjectListItem, RunFile, RunSummary } from './types.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
 const linux = { skip: process.platform !== 'linux', timeout: 30_000 };
@@ -66,6 +67,7 @@ function configFor(root: string, project: string, port = 0): ServerConfig {
     publicOrigin: PUBLIC_ORIGIN,
     port,
     secretFile,
+    webDir: makeWebDir(),
     settings: {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -154,22 +156,18 @@ test('обзор: две сессии видят одинаковую непус
   );
   assert.equal((await second.login(origin)).status, 303);
 
-  const firstResponse = await first.request(origin, '/api/overview');
-  const secondResponse = await second.request(origin, '/api/overview');
-  const firstSnapshot = (await firstResponse.json()) as HostSnapshot;
-  const secondSnapshot = (await secondResponse.json()) as HostSnapshot;
-  assert.equal(firstResponse.status, 200);
-  assert.deepEqual(firstSnapshot, secondSnapshot);
-  assert.equal(firstSnapshot.projects.length, 1);
+  const firstProjects = await coreValue<ProjectListItem[]>(first, origin, 'listProjects');
+  const secondProjects = await coreValue<ProjectListItem[]>(second, origin, 'listProjects');
+  const firstRuns = await coreValue<RunSummary[]>(first, origin, 'listRuns');
+  const secondRuns = await coreValue<RunSummary[]>(second, origin, 'listRuns');
+  assert.deepEqual(firstProjects, secondProjects);
+  assert.deepEqual(firstRuns, secondRuns);
+  assert.equal(firstProjects.length, 1);
   assert.deepEqual(
-    firstSnapshot.runs.map((item) => item.id),
+    firstRuns.map((item) => item.id),
     [run.id],
   );
-
-  const firstHtml = await (await first.request(origin, '/legacy/')).text();
-  const secondHtml = await (await second.request(origin, '/legacy/')).text();
-  assert.equal(firstHtml, secondHtml);
-  assert.match(firstHtml, /Записанный прогон/);
+  assert.equal((await coreValue<RunFile | null>(first, origin, 'getRun', [run.id]))?.title, 'Записанный прогон');
 });
 
 test('обзор: без входа ни HTML, ни API не раскрывают название проекта', linux, async (t) => {
@@ -178,7 +176,7 @@ test('обзор: без входа ни HTML, ни API не раскрываю�
   assert.equal(page.status, 303);
   assert.doesNotMatch(await page.text(), new RegExp(path.basename(project)));
 
-  const api = await fetch(`${origin}/api/overview`);
+  const api = await fetch(`${origin}/api/core/listRuns`, { method: 'POST', body: '[]' });
   assert.equal(api.status, 401);
   assert.doesNotMatch(await api.text(), new RegExp(path.basename(project)));
 });
@@ -197,9 +195,10 @@ test('обзор: прямая ссылка ведёт ко входу и воз
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get('location'), route);
 
-  const page = await jar.request(origin, `/legacy${route}`);
+  const page = await jar.request(origin, route);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Записанный прогон/);
+  assert.match(await page.text(), /id="root"/);
+  assert.equal((await coreValue<RunFile | null>(jar, origin, 'getRun', [run.id]))?.title, 'Записанный прогон');
 });
 
 test('обзор: название прогона с <script> выводится текстом', linux, async (t) => {
@@ -305,8 +304,8 @@ test('обзор: неизвестный путь 404, неподдержива�
   }
   const wrongMethods = [
     { route: '/', allow: 'GET' },
-    { route: '/api/overview', allow: 'GET' },
-    { route: `/legacy/runs/${run.id}`, allow: 'GET' },
+    { route: '/api/core/listRuns', allow: 'POST' },
+    { route: `/runs/${run.id}`, allow: 'GET' },
     { route: '/login', allow: 'GET, POST' },
     { route: '/logout', allow: 'POST' },
   ];
@@ -318,16 +317,19 @@ test('обзор: неизвестный путь 404, неподдержива�
   assert.equal(coreCalls, 0);
 });
 
-test('обзор: чужой id прогона — 404', linux, async (t) => {
+test('обзор: чужой и неизвестный id прогона — 403', linux, async (t) => {
   const { foreign, origin } = await overviewFixture(t);
   const jar = new CookieJar();
   await jar.login(origin);
 
-  const foreignPage = await jar.request(origin, `/legacy/runs/${foreign.id}`);
-  assert.equal(foreignPage.status, 404);
-  assert.doesNotMatch(await foreignPage.text(), /Чужой прогон/);
-  const unknown = await jar.request(origin, `/legacy/runs/${crypto.randomUUID()}`);
-  assert.equal(unknown.status, 404);
+  for (const method of ['getRun', 'runSnapshot']) {
+    const response = await postCore(jar, origin, method, { args: [foreign.id] });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await readCore(response), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+    assert.doesNotMatch(JSON.stringify(await coreValue<RunSummary[]>(jar, origin, 'listRuns')), /Чужой прогон/);
+  }
+  const unknown = await postCore(jar, origin, 'getRun', { args: [crypto.randomUUID()] });
+  assert.equal(unknown.status, 403);
 });
 
 test(
