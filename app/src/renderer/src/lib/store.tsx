@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import type { CoreEvent, RunFile } from '@purpleflow/core';
 import type { PublicSettings } from '../../../shared/ipc';
 import { bridge } from './api';
 import { chatSummary, reducer, type State, type View } from './reducer';
+import { pathToView, viewToPath } from './route-url';
 
 export type { ProjectTab, SettingsTab, State, View } from './reducer';
 
@@ -33,7 +34,7 @@ export function onCoreEvent(fn: (e: CoreEvent) => void): () => void {
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, {
-    view: { name: 'new' },
+    view: bridge.web ? pathToView(location.pathname, location.search) : { name: 'new' },
     settings: null,
     tools: null,
     toolsLoading: false,
@@ -42,6 +43,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     details: {},
     chats: [],
   });
+
+  const historyMode = useRef<'push' | 'replace'>('replace');
+  useEffect(() => {
+    if (!bridge.web) return;
+    const path = viewToPath(state.view);
+    const mode = historyMode.current;
+    historyMode.current = 'push';
+    if (`${location.pathname}${location.search}` === path) return;
+    if (mode === 'replace') history.replaceState(null, '', path);
+    else history.pushState(null, '', path);
+  }, [state.view]);
+
+  useEffect(() => {
+    if (!bridge.web) return;
+    const onPopState = () => {
+      historyMode.current = 'replace';
+      dispatch({ t: 'view', view: pathToView(location.pathname, location.search) });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const refreshTools = useCallback(async () => {
     dispatch({ t: 'tools', tools: null, loading: true });
@@ -118,7 +140,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // go стабилен: подписчики на него (уведомления, клавиши) не переподписываются на каждое обновление состояния.
-  const go = useCallback((view: View) => dispatch({ t: 'view', view }), []);
+  const go = useCallback((view: View) => {
+    historyMode.current = 'push';
+    dispatch({ t: 'view', view });
+  }, []);
   const actions = useMemo<Actions>(
     () => ({ go, refreshTools, refreshRuns, loadRun, saveSettings, reloadSettings }),
     [go, refreshTools, refreshRuns, loadRun, saveSettings, reloadSettings],

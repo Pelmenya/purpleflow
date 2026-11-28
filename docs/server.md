@@ -19,6 +19,7 @@
 ```bash
 npm ci
 npm run build:core
+npm run build:web
 ```
 
 Создайте отдельные каталоги и секрет входа:
@@ -28,10 +29,12 @@ mkdir -p "$HOME/.config/purpleflow-server" "$HOME/.local/state/purpleflow-server
 chmod 700 "$HOME/.local/state/purpleflow-server"
 install -d -m 700 "$HOME/.local/state/purpleflow-server/data"
 test "$(stat -c '%a' "$HOME/.local/state/purpleflow-server/data")" = 700
-node -e 'require("node:fs").writeFileSync(process.argv[1], require("node:crypto").randomBytes(32).toString("base64url") + "\n", { mode: 0o600 })' "$HOME/.config/purpleflow-server/secret"
+node core/dist/server/main.js hash-secret "$HOME/.config/purpleflow-server/secret"
 cp docs/server/config.example.json "$HOME/.config/purpleflow-server/config.json"
 chmod 600 "$HOME/.config/purpleflow-server/config.json"
 ```
+
+Команда `hash-secret` печатает секрет только один раз: сохраните его в менеджере паролей. В файле `secret` остаётся только хеш с солью. Команда не перезаписывает существующий файл.
 
 Отредактируйте `config.json` и замените все плейсхолдеры:
 
@@ -46,6 +49,29 @@ chmod 600 "$HOME/.config/purpleflow-server/config.json"
 Не используйте в `dataDir` ни `${XDG_CONFIG_HOME:-$HOME/.config}/PurpleFlow/data`, ни прежний `${XDG_CONFIG_HOME:-$HOME/.config}/PS Flow/data`: `loadServerConfig` отклонит совпадение, включая пути через симлинки. Если в окружении службы задана `PURPLEFLOW_USER_DATA`, отклоняется и её подкаталог `data`. Предел проверки: desktop, запущенный с `PURPLEFLOW_USER_DATA` в другом окружении, служба не видит. Поэтому не направляйте `dataDir` в профиль desktop даже при другом способе задания этого каталога.
 
 `publicOrigin` — точный HTTPS origin без пути, который откроется на телефоне. `port` — локальный порт для reverse proxy.
+
+### Переход с установки Ф5 и восстановление секрета
+
+Если файл `secret` остался от установки Ф5 и содержит открытый текст, переместите его, создайте новый, удалите старый и перезапустите службу:
+
+```bash
+mv "$HOME/.config/purpleflow-server/secret" "$HOME/.config/purpleflow-server/secret.old"
+node core/dist/server/main.js hash-secret "$HOME/.config/purpleflow-server/secret"
+rm -- "$HOME/.config/purpleflow-server/secret.old"
+systemctl --user restart purpleflow.service
+```
+
+Сохраните напечатанный секрет в менеджере паролей. После смены секрета все прежние сессии будут отозваны при следующем запуске.
+
+Если секрет утерян, удалите файл, создайте новый и перезапустите службу:
+
+```bash
+rm -- "$HOME/.config/purpleflow-server/secret"
+node core/dist/server/main.js hash-secret "$HOME/.config/purpleflow-server/secret"
+systemctl --user restart purpleflow.service
+```
+
+Это также отзовёт все прежние сессии. Служба не принимает файл секрета с открытым текстом.
 
 ## Вход агентов
 
@@ -97,7 +123,7 @@ set -a; . "$HOME/.config/purpleflow-server/provider.env"; set +a
 sudo -iu <пользователь> bash -ilc 'env' | grep -c '^ANTHROPIC_BASE_URL='
 ```
 
-`Environment=` и `EnvironmentFile=` в unit до агента не доходят: `buildAgentEnv` пропускает из окружения службы только базовые и сетевые переменные, остальное читает из login-шелла через `loadLoginShellEnv`. `PATH` также приходит из login-шелла и заменяет значение из unit. Не используйте `env` из `~/.claude/settings.json` как основной способ: с `"userConfig": false` PurpleFlow запускает claude с `--setting-sources project,local`, и пользовательские настройки не читаются.
+`Environment=` и `EnvironmentFile=` в unit до агента не доходят: `buildAgentEnv` пропускает из окружения службы только базовые и сетевые переменные, остальное читает из login-шелла через `loadLoginShellEnv`. `PATH` также приходит из login-шелла и заменяет значение из unit. Не используйте `env` из `settings.json` в каталоге `~/.claude` как основной способ: с `"userConfig": false` PurpleFlow запускает claude с `--setting-sources project,local`, и пользовательские настройки не читаются.
 
 Окружение агентов читается один раз при старте службы. После изменения `provider.env` обязательно выполните:
 
@@ -109,7 +135,7 @@ systemctl --user restart purpleflow.service
 
 ## Уведомления в Telegram
 
-Это необязательный раздел; пример конфига его намеренно не содержит. Без него служба работает, а защищённая страница `/settings` показывает «Telegram не подключён».
+Это необязательный раздел; пример конфига его намеренно не содержит. Без него служба работает, а защищённая страница `/legacy/settings` показывает «Telegram не подключён».
 
 Для подключения добавьте в корень `config.json`:
 
@@ -121,7 +147,7 @@ systemctl --user restart purpleflow.service
 }
 ```
 
-`apiBase` необязателен. `tokenFile` должен быть абсолютным путём к файлу токена с правами `0600`, принадлежащим пользователю службы; `chatId` — личный чат владельца. Служба читает токен до привязки порта и отклоняет запуск, если файл доступен группе или остальным пользователям. После настройки перезапустите службу, откройте защищённую `/settings` и нажмите «Отправить пробное сообщение». Сообщение должно прийти в личный чат.
+`apiBase` необязателен. `tokenFile` должен быть абсолютным путём к файлу токена с правами `0600`, принадлежащим пользователю службы; `chatId` — личный чат владельца. Служба читает токен до привязки порта и отклоняет запуск, если файл доступен группе или остальным пользователям. После настройки перезапустите службу, откройте защищённую `/legacy/settings` и нажмите «Отправить пробное сообщение». Сообщение должно прийти в личный чат.
 
 ## Пользовательская служба systemd
 
@@ -166,7 +192,7 @@ purpleflow.example.com {
 }
 ```
 
-Перезапускайте Caddy штатными средствами сервера после изменения его конфигурации. Откройте `publicOrigin` с телефона и войдите секретом из `secret`.
+Перезапускайте Caddy штатными средствами сервера после изменения его конфигурации. Откройте `publicOrigin` с телефона и войдите секретом, который напечатала `hash-secret`.
 
 Для ручной приёмки:
 
@@ -174,6 +200,6 @@ purpleflow.example.com {
 2. Полностью завершите SSH-сеанс. С телефона откройте защищённую ссылку по HTTPS: linger должен сохранить службу работающей.
 3. Откройте ссылку в новом браузере без сессии: произойдёт переход на вход, после успешного входа откроется тот же прогон.
 4. Нажмите «Выйти» и снова откройте ссылку: вход потребуется повторно, после него снова откроется тот же прогон.
-5. При `"claudeAuth": "env"` проверьте, что прогон доходит до плана на модели провайдера. При настроенном Telegram выполните пробу на `/settings`.
+5. При `"claudeAuth": "env"` проверьте, что прогон доходит до плана на модели провайдера. При настроенном Telegram выполните пробу на `/legacy/settings`.
 
 Для продолжения использования настольного приложения ничего в его настройках менять не нужно; его каталог данных остаётся отдельным от каталога службы.

@@ -27,13 +27,16 @@ export function SettingsScreen() {
   const view = state.view;
   const wanted = view.name === 'settings' ? view.tab : undefined;
   // Файл настроек не читается — onboarded в нём неизвестен: не принимаем это за первый запуск.
-  const [tab, setTab] = useState<SettingsTab>(
-    () => wanted ?? (s && ((!s.onboarded && !s.unreadable) || !s.accountEnabled) ? 'tools' : 'account'),
-  );
+  const defaultTab: SettingsTab = s && ((!s.onboarded && !s.unreadable) || !s.accountEnabled) ? 'tools' : 'account';
+  const [tab, setTab] = useState<SettingsTab>(() => wanted ?? defaultTab);
   // Переход с вкладкой, пока настройки уже открыты (например, из выбора модели на «Моделях» — во вход на «Аккаунт»).
   useEffect(() => {
-    if (wanted) setTab(wanted);
-  }, [view, wanted]);
+    setTab(wanted ?? defaultTab);
+  }, [view, wanted, defaultTab]);
+  const selectTab = (next: SettingsTab) => {
+    setTab(next);
+    go({ name: 'settings', tab: next });
+  };
 
   // Имя и аватар могли поменяться на сайте — обновляем при открытии вкладки аккаунта.
   const accountEmail = s?.account?.email;
@@ -107,7 +110,7 @@ export function SettingsScreen() {
         <PillTabs<SettingsTab>
           className="tabs"
           value={tab}
-          onChange={setTab}
+          onChange={selectTab}
           items={[
             ...(s.accountEnabled
               ? [
@@ -125,7 +128,7 @@ export function SettingsScreen() {
       <div className="scroll">
         <div className="settings tab-enter" key={tab}>
           {tab === 'account' && <AccountTab draft={draft} />}
-          {tab === 'stats' && <AccountStats onSignIn={() => setTab('account')} />}
+          {tab === 'stats' && <AccountStats onSignIn={() => selectTab('account')} />}
           {tab === 'tools' && <ToolsTab draft={draft} setup={setup} />}
           {tab === 'models' && <ModelsTab draft={draft} />}
           {tab === 'window' && <AppTab />}
