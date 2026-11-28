@@ -237,7 +237,7 @@ test('старт: повтор после обрыва ответа даёт о�
   assert.equal(runs.length, 1);
   const repeated = await postTask(browser, origin, submissionId);
   assert.equal(repeated.status, 303);
-  assert.equal(repeated.headers.get('location')?.split('/').at(-1), runs[0]!.id);
+  assert.equal(repeated.headers.get('location'), `/legacy/runs/${runs[0]!.id}`);
   assert.equal(starts.length, 1);
   assert.equal((await fixture.core.listRuns()).length, 1);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { HostSnapshot } from './server/host.js';
 import { createServerApp } from './server/main.js';
 import {
   Browser,
@@ -184,7 +185,7 @@ test('ожидания: запоздалое решение прошлого г�
   assert.equal(withRunLock.mock.callCount(), 2);
 });
 
-test('обзор: ожидания с причиной после рестарта', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+test('обзор: причина ожидания и лимит видны после рестарта', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) });
   const runners = { claude: fake.fn as never };
   const first = await startTestHost({ runners });
@@ -235,6 +236,10 @@ test('обзор: ожидания с причиной после рестарт
 
   const runs = await coreValue<RunSummary[]>(browser, secondServer.origin, 'listRuns');
   assert.equal(runs.length, 5);
+  const summaryResponse = await browser.request(secondServer.origin, '/api/overview');
+  assert.equal(summaryResponse.status, 200);
+  const snapshot = (await summaryResponse.json()) as HostSnapshot;
+  const summaries = new Map(snapshot.runs.map((run) => [run.id, run]));
   const details = await Promise.all(
     fixtures.map((fixture) => coreValue<RunFile | null>(browser, secondServer.origin, 'getRun', [fixture.id])),
   );
@@ -245,7 +250,15 @@ test('обзор: ожидания с причиной после рестарт
     assert.equal(run.waitId, fixture.waitId, fixture.title);
     assert.equal(run.next, fixture.next, fixture.title);
     assert.ok(['gate0', 'gate1', 'gate2', 'limit'].includes(run.next), fixture.title);
+    const summary = summaries.get(fixture.id);
+    assert.ok(summary, fixture.title);
+    assert.equal(summary.waitId, fixture.waitId, fixture.title);
+    assert.equal(summary.gate, fixture.next, fixture.title);
+    assert.ok(summary.reason, fixture.title);
   }
+  assert.match(summaries.get(gate0.id)!.reason!, /1 вопрос/);
+  assert.deepEqual(summaries.get(loop.id)!.limit, { cause: 'loop', attempts: 2, max: 3 });
+  assert.deepEqual(summaries.get(attempts.id)!.limit, { cause: 'attempts', attempts: 3, max: 3 });
   assert.equal(byId.get(gate0.id)?.clarify?.questions.length, 1);
   assert.equal(byId.get(loop.id)?.stuck?.items.length, 1);
   assert.equal(byId.get(loop.id)?.implAttemptsUsed, 2);

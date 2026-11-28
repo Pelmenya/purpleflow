@@ -289,6 +289,11 @@ test('обзор: название прогона с <script> выводится
 test('обзор: неизвестный путь 404, неподдерживаемый метод 405, ядро не вызвано', linux, async (t) => {
   const { host, origin, run } = await overviewFixture(t);
   let coreCalls = 0;
+  const callCore = host.callCore.bind(host);
+  host.callCore = async (method, args, expectedWaitId) => {
+    coreCalls++;
+    return callCore(method, args, expectedWaitId);
+  };
   const snapshot = host.snapshot.bind(host);
   host.snapshot = async () => {
     coreCalls++;

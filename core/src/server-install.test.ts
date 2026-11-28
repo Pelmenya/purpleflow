@@ -285,6 +285,7 @@ async function startRun(browser: Browser, origin: string): Promise<string> {
   assert.equal(started.status, 303);
   const runId = started.headers.get('location')?.split('/').at(-1);
   assert.ok(runId);
+  assert.equal(started.headers.get('location'), `/legacy/runs/${runId}`);
   return `/runs/${runId}`;
 }
 
