@@ -4,6 +4,8 @@ import { expect, test } from '@playwright/test';
 import { makeSandbox } from './harness';
 import { startWebService, type WebService } from './web-service';
 
+test.skip(process.platform !== 'linux', 'Веб-служба поддерживается только на Linux');
+
 test('веб-служба: хранит хеш и принимает исходный секрет при входе', async () => {
   const box = makeSandbox();
   let service: WebService | undefined;

@@ -22,7 +22,7 @@ test('секрет: scrypt с солью, проверка верного и н�
   assert.equal(verifySecret('другой секрет', first), false);
 });
 
-test('секрет: открытый текст отклоняется', (t) => {
+test('секрет: открытый текст отклоняется', { skip: process.platform !== 'linux' }, (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'secret');
   fs.writeFileSync(file, 'открытый секрет', { mode: 0o600 });

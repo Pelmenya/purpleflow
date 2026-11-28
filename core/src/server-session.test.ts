@@ -124,7 +124,7 @@ test('сессия: файл сохраняет права 0600 при повт�
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
-test('сессия: sessionsFor создаёт каталог server только при первом входе', (t) => {
+test('сессия: sessionsFor создаёт каталог server только при первом входе', { skip: process.platform !== 'linux' }, (t) => {
   const dataDir = tempDir(t);
   const project = path.join(dataDir, 'project');
   fs.mkdirSync(project);

@@ -4,6 +4,8 @@ import { parse, stringify } from 'devalue';
 import { makeSandbox, type Sandbox } from './harness';
 import { startWebService, type WebService } from './web-service';
 
+test.skip(process.platform !== 'linux', 'Веб-служба поддерживается только на Linux');
+
 type CoreReply = { ok: true; result: { runId: string } } | { ok: false; error: { message: string } };
 
 async function startRun(service: WebService, projectPath: string): Promise<string> {
