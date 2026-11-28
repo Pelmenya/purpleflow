@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Route } from '@playwright/test';
+import type { RunFile } from '@purpleflow/core';
 import { parse, stringify } from 'devalue';
 import { makeSandbox, type Sandbox } from './harness';
 import { startWebService, type WebService } from './web-service';
@@ -8,24 +10,45 @@ test.skip(process.platform !== 'linux', 'Веб-служба поддержив�
 
 type CoreReply = { ok: true; result: { runId: string } } | { ok: false; error: { message: string } };
 
-async function startRun(service: WebService, projectPath: string): Promise<string> {
-  const login = await fetch(`${service.origin}/login`, {
+async function login(service: WebService): Promise<string> {
+  const response = await fetch(`${service.origin}/login`, {
     method: 'POST',
     redirect: 'manual',
     headers: { Origin: service.origin, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ secret: service.secret, returnTo: '/' }),
   });
-  expect(login.status).toBe(303);
-  const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
+  expect(response.status).toBe(303);
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0];
   expect(cookie).toMatch(/^pf_session=/);
+  return cookie!;
+}
 
+function readRun(box: Sandbox, runId: string): RunFile {
+  const file = path.join(box.profile, 'data', 'runs', `${runId}.json`);
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as RunFile;
+}
+
+function writeRun(box: Sandbox, run: RunFile): void {
+  const index = JSON.parse(fs.readFileSync(path.join(box.profile, 'data', 'runs.json'), 'utf8')) as {
+    id: string;
+    runJsonPath: string;
+  }[];
+  const entry = index.find((item) => item.id === run.id);
+  if (!entry) throw new Error(`Нет записи прогона ${run.id}`);
+  const json = JSON.stringify(run, null, 2);
+  fs.writeFileSync(path.join(box.profile, 'data', 'runs', `${run.id}.json`), json);
+  fs.writeFileSync(entry.runJsonPath, json);
+}
+
+async function startRun(service: WebService, projectPath: string, task = 'Проверка адреса окна'): Promise<string> {
+  const cookie = await login(service);
   const response = await fetch(`${service.origin}/api/core/dispatch`, {
     method: 'POST',
-    headers: { Origin: service.origin, Cookie: cookie! },
+    headers: { Origin: service.origin, Cookie: cookie },
     body: stringify([
       {
         type: 'run.start',
-        input: { projectPath, task: 'Проверка адреса окна', testCommand: 'npm test', mode: 'task' },
+        input: { projectPath, task, testCommand: 'npm test', mode: 'task' },
       },
     ]),
   });
@@ -226,6 +249,203 @@ test('окно в браузере: канонизация испорченно�
     await page.goBack();
     await expect(page).toHaveURL(runUrl);
     await expect(page.getByRole('tab', { name: 'Таймлайн', exact: true })).toHaveAttribute('aria-selected', 'true');
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('версия ожидания: конфликт показывает новый план и не утверждает прогон', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  const held: Route[] = [];
+  let holding = false;
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    const approve = page.getByRole('button', { name: /^Принять план/ });
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
+    const first = readRun(box, runId);
+
+    await page.route('**/api/core/runSnapshot', async (route) => {
+      if (holding) held.push(route);
+      else await route.continue();
+    });
+    holding = true;
+    const cookie = await login(service);
+    const rejected = await fetch(`${service.origin}/api/core/dispatch`, {
+      method: 'POST',
+      headers: { Origin: service.origin, Cookie: cookie },
+      body: stringify({
+        args: [{ type: 'gate.reject', runId, comment: 'Перепиши план во второй сессии' }],
+        expectedWaitId: first.waitId,
+      }),
+    });
+    expect(rejected.status).toBe(200);
+    const rejectedReply = parse(await rejected.text()) as CoreReply;
+    expect(rejectedReply.ok).toBe(true);
+    await expect
+      .poll(
+        () => {
+          const run = readRun(box, runId);
+          return run.status === 'waiting' && run.next === 'gate1' && run.waitId !== first.waitId;
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+
+    const second = readRun(box, runId);
+    fs.writeFileSync(
+      path.join(second.worktreePath, 'openspec', 'changes', second.changeId, 'proposal.md'),
+      '# Новый план после конфликта\n\n## Why\nПлан возвращён из второй сессии.\n',
+    );
+    await approve.click();
+    await expect(page.locator('.actionbar-error').filter({ hasText: 'Ожидание изменилось' })).toBeVisible();
+    expect(readRun(box, runId).gates).toHaveLength(second.gates.length);
+    await expect(page.getByRole('heading', { name: 'Новый план после конфликта', exact: true })).toHaveCount(0);
+
+    holding = false;
+    await Promise.all(held.splice(0).map((route) => route.continue()));
+    await expect(page.getByRole('heading', { name: 'Новый план после конфликта', exact: true })).toBeVisible();
+    expect(readRun(box, runId).gates).toHaveLength(second.gates.length);
+  } finally {
+    holding = false;
+    await Promise.all(held.splice(0).map((route) => route.continue().catch(() => {})));
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('версия ожидания: новый набор вопросов очищает форму после конфликта', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await expect
+      .poll(
+        () => {
+          const run = readRun(box, runId);
+          return run.status === 'waiting' && run.next === 'gate1';
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    const waiting = readRun(box, runId);
+    writeRun(box, {
+      ...waiting,
+      next: 'gate0',
+      waitId: 'вопросы-1',
+      clarify: { questions: [{ q: 'Какой формат нужен?' }] },
+    });
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    const input = page.getByPlaceholder('Ваш ответ');
+    const answer = page.getByRole('button', { name: 'Ответить и продолжить' });
+    await expect(input).toBeVisible({ timeout: 60_000 });
+    await input.fill('Черновик ответа');
+    await expect(answer).toBeEnabled();
+
+    await page.route('**/api/core/dispatch', (route) =>
+      route.fulfill({
+        status: 409,
+        body: stringify({ ok: false, error: { code: 'wait-conflict', message: 'Ожидание изменилось, обновите снимок' } }),
+      }),
+    );
+    await page.route('**/api/core/runSnapshot', (route) =>
+      route.fulfill({
+        status: 200,
+        body: stringify({
+          ok: true,
+          result: { run: { ...readRun(box, runId), waitId: 'вопросы-2' }, docs: null, diff: null },
+        }),
+      }),
+    );
+    await answer.click();
+    await expect(input).toHaveValue('');
+    await expect(page.locator('.clarify-actions .actionbar-error')).toHaveCount(0);
+    await expect(answer).toBeDisabled();
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('версия ожидания: после трёх сбоев снимка кнопка и Ctrl+Enter не решают', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    const approve = page.getByRole('button', { name: /^Принять план/ });
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    let snapshots = 0;
+    let decisions = 0;
+    await page.route('**/api/core/runSnapshot', (route) => {
+      snapshots++;
+      return route.fulfill({
+        status: 409,
+        body: stringify({ ok: false, error: { code: 'snapshot-changed', message: 'Прогон изменился во время чтения снимка' } }),
+      });
+    });
+    await page.route('**/api/core/dispatch', (route) => {
+      decisions++;
+      return route.continue();
+    });
+    await page.reload();
+    await expect.poll(() => snapshots).toBe(3);
+    await expect(approve).toBeDisabled();
+    await page.keyboard.press('Control+Enter');
+    expect(decisions).toBe(0);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('версия ожидания: вкладка «Код» у работающего прогона грузит обычный дифф', async () => {
+  const box = makeSandbox({ delayMs: 5_000 });
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await expect(page.getByRole('button', { name: /^Принять план/ })).toBeEnabled({ timeout: 60_000 });
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+    await page.getByRole('button', { name: /^Принять план/ }).click();
+    await page.getByRole('tab', { name: /^Код/ }).click();
+    await expect(page.locator('.code-live')).toBeVisible();
+    await expect(page.locator('.diff-files')).toContainText('proposal.md');
+    expect(requests).toContain('/api/core/getDiff');
   } finally {
     if (app) await app.close();
     if (service) await service.stop();

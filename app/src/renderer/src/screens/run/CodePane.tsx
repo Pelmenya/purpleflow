@@ -56,6 +56,8 @@ export function CodePane({
   tools,
   tab,
   onTab,
+  snapshotDiff,
+  onSnapshotReload,
 }: {
   run: RunFile;
   changed: string[] | null;
@@ -64,8 +66,11 @@ export function CodePane({
   /** «Код» и «Замечания» — две вкладки прогона над одним диффом: клик по замечанию ведёт к строке в коде. */
   tab: 'code' | 'notes';
   onTab: (t: 'code' | 'notes') => void;
+  snapshotDiff?: DiffFile[] | null;
+  onSnapshotReload?: () => void;
 }) {
-  const [diff, setDiff] = useState<DiffFile[] | null>(null);
+  const [loadedDiff, setLoadedDiff] = useState<DiffFile[] | null>(null);
+  const diff = snapshotDiff === undefined ? loadedDiff : snapshotDiff;
   const [at, setAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -73,13 +78,18 @@ export function CodePane({
   /** Номер последнего запроса: медленный старый дифф не должен заменить свежий. */
   const loadSeq = useRef(0);
   const load = async () => {
+    if (onSnapshotReload) {
+      setError(null);
+      onSnapshotReload();
+      return;
+    }
     const seq = ++loadSeq.current;
     setBusy(true);
     setError(null);
     try {
       const next = await bridge.core.getDiff(run.id);
       if (seq !== loadSeq.current) return;
-      setDiff(next);
+      setLoadedDiff(next);
       setAt(new Date());
     } catch (e) {
       if (seq === loadSeq.current) setError(cleanErr(e));
@@ -88,13 +98,16 @@ export function CodePane({
     }
   };
   useEffect(() => {
-    setDiff(null);
+    setLoadedDiff(null);
   }, [run.id]);
+  useEffect(() => {
+    if (snapshotDiff) setAt(new Date());
+  }, [snapshotDiff]);
   // Стадия сменилась (реализация закончилась, пришли на приёмку) — код уже другой, перезагружаем сами.
   useEffect(() => {
-    void load();
+    if (snapshotDiff === undefined) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run.id, run.next, run.attempts.length]);
+  }, [run.id, run.next, run.attempts.length, snapshotDiff === undefined]);
 
   // Набор файлов изменился с последней загрузки — подсказываем обновить, а не перезагружаем под рукой.
   const loaded = diff

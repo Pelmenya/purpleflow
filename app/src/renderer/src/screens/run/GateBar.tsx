@@ -12,6 +12,7 @@ export function GateBar(props: {
   lineCount: number;
   busy: string | null;
   error: string | null;
+  decisionsDisabled: boolean;
   onApprove: () => void;
   onReject: () => void;
   onCancel: () => void;
@@ -39,7 +40,7 @@ export function GateBar(props: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.repeat) return;
       const p = keys.current;
-      if (p.busy) return;
+      if (p.busy || p.decisionsDisabled) return;
       const el = document.activeElement;
       const inGateComment = Boolean(el?.closest('.gate-comment'));
       // Свои ⌘↵ у полей замечаний к строкам и пунктам плана — не перехватываем.
@@ -138,13 +139,13 @@ export function GateBar(props: {
           </Button>
         )}
         {gate === 'gate1' && (
-          <Button tone="quiet" busy={busy === 'cancel'} onClick={props.onCancel}>
+          <Button tone="quiet" busy={busy === 'cancel'} disabled={props.decisionsDisabled} onClick={props.onCancel}>
             Отменить задачу
           </Button>
         )}
         {gate === 'limit' ? (
           <>
-            <Button tone="quiet" busy={busy === 'cancel'} onClick={props.onCancel}>
+            <Button tone="quiet" busy={busy === 'cancel'} disabled={props.decisionsDisabled} onClick={props.onCancel}>
               Остановить
             </Button>
             {props.onAccept && (
@@ -152,6 +153,7 @@ export function GateBar(props: {
                 tone="ghost"
                 icon={<ClipboardCheck size={14} />}
                 busy={busy === 'accept'}
+                disabled={props.decisionsDisabled}
                 onClick={props.onAccept}
                 title={
                   props.acceptTo === 'visual'
@@ -162,7 +164,13 @@ export function GateBar(props: {
                 {props.acceptTo === 'visual' ? 'Дальше: визуальная проверка' : 'К приёмке как есть'}
               </Button>
             )}
-            <Button tone="primary" icon={<RotateCcw size={14} />} busy={busy === 'approve'} onClick={props.onApprove}>
+            <Button
+              tone="primary"
+              icon={<RotateCcw size={14} />}
+              busy={busy === 'approve'}
+              disabled={props.decisionsDisabled}
+              onClick={props.onApprove}
+            >
               {stuck ? 'Уточнить и ещё попытка' : 'Ещё попытка'} <kbd className="kbd-mini">{mod}↵</kbd>
             </Button>
           </>
@@ -173,6 +181,7 @@ export function GateBar(props: {
                 tone="ghost"
                 icon={<Wrench size={14} />}
                 busy={busy === 'fix'}
+                disabled={props.decisionsDisabled}
                 onClick={props.onFix}
                 title="Выбранные замечания ревьюера — исполнителю: реализация → проверки → снова приёмка, без нового ревью"
               >
@@ -190,7 +199,7 @@ export function GateBar(props: {
                     tone="ghost"
                     icon={<Wrench size={14} />}
                     busy={busy === 'fix'}
-                    disabled={!comment.trim() && lineCount === 0 && !props.pickedCount}
+                    disabled={props.decisionsDisabled || (!comment.trim() && lineCount === 0 && !props.pickedCount)}
                     onClick={props.onFix}
                     title="Небольшая правка в той же ветке: реализация → проверки → снова приёмка, без ревью и визуальной проверки"
                   >
@@ -202,7 +211,7 @@ export function GateBar(props: {
                   tone="ghost"
                   icon={<RotateCcw size={14} />}
                   busy={busy === 'reject'}
-                  disabled={!comment.trim() && lineCount === 0}
+                  disabled={props.decisionsDisabled || (!comment.trim() && lineCount === 0)}
                   onClick={props.onReject}
                   title={gate === 'gate2' ? 'Полный круг: реализация → проверки → ревью → визуальная проверка' : undefined}
                 >
@@ -211,7 +220,13 @@ export function GateBar(props: {
                 </Button>
               </>
             )}
-            <Button tone="approve" icon={<CircleCheck size={15} />} busy={busy === 'approve'} onClick={props.onApprove}>
+            <Button
+              tone="approve"
+              icon={<CircleCheck size={15} />}
+              busy={busy === 'approve'}
+              disabled={props.decisionsDisabled}
+              onClick={props.onApprove}
+            >
               {gate === 'gate1' ? 'Принять план' : 'Принять'} <kbd className="kbd-mini">{mod}↵</kbd>
             </Button>
           </>
@@ -278,7 +293,7 @@ function CodeReviewBar(props: Parameters<typeof GateBar>[0] & { fixTo: 'task' | 
             tone="ghost"
             icon={<Wrench size={14} />}
             busy={busy === 'fix'}
-            disabled={!canFix}
+            disabled={props.decisionsDisabled || !canFix}
             onClick={props.onFix}
             title={
               props.fixTo === 'chat'
@@ -290,7 +305,13 @@ function CodeReviewBar(props: Parameters<typeof GateBar>[0] & { fixTo: 'task' | 
             {picked ? ` (${picked})` : ''}
           </Button>
         )}
-        <Button tone="approve" icon={<CircleCheck size={15} />} busy={busy === 'approve'} onClick={props.onApprove}>
+        <Button
+          tone="approve"
+          icon={<CircleCheck size={15} />}
+          busy={busy === 'approve'}
+          disabled={props.decisionsDisabled}
+          onClick={props.onApprove}
+        >
           Завершить <kbd className="kbd-mini">{mod}↵</kbd>
         </Button>
       </div>
@@ -302,11 +323,13 @@ function CodeReviewBar(props: Parameters<typeof GateBar>[0] & { fixTo: 'task' | 
 export function ClarifyGateBar({
   busy,
   error,
+  decisionsDisabled,
   onCancel,
   onSkip,
 }: {
   busy: string | null;
   error: string | null;
+  decisionsDisabled: boolean;
   onCancel: () => void;
   onSkip: () => void;
 }) {
@@ -321,10 +344,10 @@ export function ClarifyGateBar({
       </div>
       <div className="gate-actions">
         {error && <span className="actionbar-error">{error}</span>}
-        <Button tone="quiet" busy={busy === 'cancel'} onClick={onCancel}>
+        <Button tone="quiet" busy={busy === 'cancel'} disabled={decisionsDisabled} onClick={onCancel}>
           Отменить задачу
         </Button>
-        <Button tone="ghost" busy={busy === 'skip'} onClick={onSkip}>
+        <Button tone="ghost" busy={busy === 'skip'} disabled={decisionsDisabled} onClick={onSkip}>
           Продолжить без ответов
         </Button>
       </div>
