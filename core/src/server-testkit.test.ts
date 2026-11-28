@@ -14,6 +14,7 @@ import type { CoreCommand } from './model/protocol.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { CoreOptions } from './runtime.js';
 import type { ServerConfig, ServerProject } from './server/config.js';
+import { CORE_CALLS, COMMAND_KINDS } from './server/call-registry.js';
 import { startHost, type Host } from './server/host.js';
 import { hashSecret } from './server/secret.js';
 import { RunStore } from './store.js';
@@ -109,7 +110,33 @@ export class Browser {
 
 export type CoreReply<T = unknown> = { ok: true; result: T } | { ok: false; error: { code: string; message: string } };
 
-export async function postCore(
+function isWriteCall(method: string, body: unknown): boolean {
+  if (method === 'dispatch') {
+    const args = Array.isArray(body) ? body : body && typeof body === 'object' ? (body as { args?: unknown }).args : undefined;
+    const type = Array.isArray(args) ? (args[0] as { type?: unknown } | undefined)?.type : undefined;
+    if (typeof type === 'string' && Object.hasOwn(COMMAND_KINDS, type)) {
+      return COMMAND_KINDS[type as keyof typeof COMMAND_KINDS] === 'write';
+    }
+    return true;
+  }
+  return Object.hasOwn(CORE_CALLS, method) && CORE_CALLS[method as keyof typeof CORE_CALLS].kind === 'write';
+}
+
+export function postCore(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  method: string,
+  body: unknown = [],
+  headers?: HeadersInit,
+): Promise<Response> {
+  let envelope = Array.isArray(body) ? { args: body } : body;
+  if (isWriteCall(method, body) && envelope && typeof envelope === 'object' && !Array.isArray(envelope)) {
+    if (!Object.hasOwn(envelope, 'requestId')) envelope = { ...envelope, requestId: crypto.randomUUID() };
+  }
+  return postCoreRaw(browser, origin, method, envelope, headers);
+}
+
+export async function postCoreRaw(
   browser: Pick<Browser, 'request'>,
   origin: string,
   method: string,

@@ -4,7 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ChangeDocs, ChatFile, CoreCommand, CoreEvent, DiffFile, RunFile } from './types.js';
-import { Browser, PUBLIC_ORIGIN, configFor, listen, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
+import {
+  Browser,
+  PUBLIC_ORIGIN,
+  configFor,
+  listen,
+  postCore,
+  postCoreRaw,
+  serverTestsSkip,
+  startTestHost,
+  waitingRunFixture,
+} from './server-testkit.test.js';
 import { createServerApp } from './server/main.js';
 import { closeAllStreams, closeSessionStreams } from './server/bridge-http.js';
 import { createSessions } from './server/session.js';
@@ -12,10 +22,6 @@ import { createSessions } from './server/session.js';
 const linux = { skip: serverTestsSkip };
 
 type CoreReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
-
-async function encode(value: unknown): Promise<string> {
-  return (await import('devalue')).stringify(value);
-}
 
 async function decode(response: Response): Promise<CoreReply> {
   return (await import('devalue')).parse(await response.text()) as CoreReply;
@@ -31,14 +37,6 @@ async function fixture(t: TestContext, opts: NonNullable<Parameters<typeof start
   const login = await browser.login(origin);
   assert.equal(login.status, 303);
   return { ...stand, config, origin, browser };
-}
-
-async function postCore(browser: Browser, origin: string, method: string, body: unknown = [], headers?: HeadersInit): Promise<Response> {
-  return browser.request(origin, `/api/core/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...headers },
-    body: await encode(body),
-  });
 }
 
 type RunSnapshot = { run: RunFile; docs: ChangeDocs | null; diff: DiffFile[] | null };
@@ -99,7 +97,7 @@ test('мост: снимок отдаёт материалы текущего о
   const forbidden = await postCore(browser, origin, 'runSnapshot', { args: [foreign.id] });
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await decode(forbidden), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
-  assert.equal((await postCore(browser, origin, 'runSnapshot', [clarify.id])).status, 400);
+  assert.equal((await postCoreRaw(browser, origin, 'runSnapshot', [clarify.id])).status, 400);
 });
 
 test('мост: снимок отклоняет смену ожидания и неготовый план', linux, async (t) => {
@@ -147,6 +145,55 @@ test('мост: исчезнувший во снимке прогон неотл
   const brokenResponse = await postCore(browser, origin, 'runSnapshot', { args: [broken.id] });
   assert.equal(brokenResponse.status, 200);
   assert.deepEqual(await decode(brokenResponse), { ok: false, error: { code: 'error', message: 'Сбой чтения' } });
+});
+
+test('мост: строгий конверт отклоняет неверный requestId и команды до ядра', linux, async (t) => {
+  const { origin, browser, host, project } = await fixture(t);
+  let coreCalls = 0;
+  let snapshotCalls = 0;
+  host.callCore = async () => {
+    coreCalls++;
+    throw new Error('Ядро вызвано');
+  };
+  host.readRunSnapshot = async () => {
+    snapshotCalls++;
+    throw new Error('Снимок прочитан');
+  };
+  const requestId = crypto.randomUUID();
+  const cases: { method: string; body: unknown }[] = [
+    { method: 'sendChat', body: { args: ['chat', 'текст'] } },
+    { method: 'checkEnvironment', body: { args: [project.path] } },
+    { method: 'projectBranches', body: { args: [project.path] } },
+    { method: 'sendChat', body: { args: ['chat', 'текст'], requestId: 'не-uuid' } },
+    { method: 'sendChat', body: { args: ['chat', 'текст'], requestId: '018f4d62-0000-1000-8000-000000000000' } },
+    { method: 'getRun', body: { args: ['run'], requestId } },
+    { method: 'runSnapshot', body: { args: ['run'], requestId } },
+    { method: 'sendChat', body: ['chat', 'текст'] },
+    { method: 'dispatch', body: { args: [{}], requestId } },
+    { method: 'dispatch', body: { args: [{ type: 'run.unknown', runId: 'run' }], requestId } },
+    { method: 'dispatch', body: { args: [{ type: '__proto__', runId: 'run' }], requestId } },
+  ];
+
+  for (const { method, body } of cases) {
+    assert.equal((await postCoreRaw(browser, origin, method, body)).status, 400, `${method}: ${JSON.stringify(body)}`);
+  }
+  assert.equal(coreCalls, 0);
+  assert.equal(snapshotCalls, 0);
+});
+
+test('мост: идентификатор изменения передаётся в Host отдельно от аргументов', linux, async (t) => {
+  const { origin, browser, host } = await fixture(t);
+  const callCore = host.callCore.bind(host);
+  let meta: { requestId?: string; expectedWaitId?: string } | undefined;
+  host.callCore = async (method, args, receivedMeta) => {
+    meta = receivedMeta;
+    return callCore(method, args, receivedMeta);
+  };
+  const requestId = crypto.randomUUID();
+
+  const response = await postCore(browser, origin, 'createChat', { args: [{}], requestId });
+  assert.equal(response.status, 200);
+  assert.deepEqual(meta, { requestId, expectedWaitId: undefined });
 });
 
 test('мост: решение требует показанную версию ожидания', linux, async (t) => {

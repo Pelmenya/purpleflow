@@ -45,12 +45,15 @@ async function startRun(service: WebService, projectPath: string, task = 'Про
   const response = await fetch(`${service.origin}/api/core/dispatch`, {
     method: 'POST',
     headers: { Origin: service.origin, Cookie: cookie },
-    body: stringify([
-      {
-        type: 'run.start',
-        input: { projectPath, task, testCommand: 'npm test', mode: 'task' },
-      },
-    ]),
+    body: stringify({
+      args: [
+        {
+          type: 'run.start',
+          input: { projectPath, task, testCommand: 'npm test', mode: 'task' },
+        },
+      ],
+      requestId: crypto.randomUUID(),
+    }),
   });
   expect(response.status).toBe(200);
   const reply = parse(await response.text()) as CoreReply;
@@ -287,6 +290,7 @@ test('версия ожидания: конфликт показывает но�
       body: stringify({
         args: [{ type: 'gate.reject', runId, comment: 'Перепиши план во второй сессии' }],
         expectedWaitId: first.waitId,
+        requestId: crypto.randomUUID(),
       }),
     });
     expect(rejected.status).toBe(200);
@@ -363,6 +367,7 @@ test('версия ожидания: конфликт через стадию «
       body: stringify({
         args: [{ type: 'gate.reject', runId, comment: 'Перепиши план во второй сессии' }],
         expectedWaitId: first.waitId,
+        requestId: crypto.randomUUID(),
       }),
     });
     expect(rejected.status).toBe(200);

@@ -290,9 +290,9 @@ test('обзор: неизвестный путь 404, неподдержива�
   const { host, origin, run } = await overviewFixture(t);
   let coreCalls = 0;
   const callCore = host.callCore.bind(host);
-  host.callCore = async (method, args, expectedWaitId) => {
+  host.callCore = async (method, args, meta) => {
     coreCalls++;
-    return callCore(method, args, expectedWaitId);
+    return callCore(method, args, meta);
   };
   const snapshot = host.snapshot.bind(host);
   host.snapshot = async () => {

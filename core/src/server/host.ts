@@ -70,7 +70,7 @@ export class HostRequestError extends Error {
 
 export interface Host {
   readonly dataDir: string;
-  callCore(method: keyof CoreApi, args: unknown[], expectedWaitId?: string): Promise<unknown>;
+  callCore(method: keyof CoreApi, args: unknown[], meta?: { requestId?: string; expectedWaitId?: string }): Promise<unknown>;
   onCoreEvent(fn: (event: CoreEvent) => void): () => void;
   snapshot(): Promise<HostSnapshot>;
   startTask(projectId: string, input: { task: string; submissionId: string }): Promise<StartTaskResult>;
@@ -359,8 +359,9 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     let closing: Promise<void> | undefined;
     return {
       dataDir: realDataDir,
-      callCore(method, args, expectedWaitId) {
+      callCore(method, args, meta) {
         if (hostClosing) throw new ShuttingDownError();
+        const expectedWaitId = meta?.expectedWaitId;
         operationStarted();
         return (async () => {
           try {
