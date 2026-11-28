@@ -178,7 +178,8 @@ test('допуск событий: проект фильтруется, удал
   assert.equal(admitEvent(context, { type: 'run.deleted', runId: 'unseen' }), false);
   assert.equal(admitEvent(context, { type: 'chat.updated', chat: ownChat, busy: false }), true);
   assert.equal(admitEvent(context, { type: 'chat.updated', chat: foreignChat, busy: false }), false);
-  assert.equal(admitEvent(context, { type: 'chat.updated', chat: freeChat, busy: false }), false);
+  assert.equal(admitEvent(context, { type: 'chat.updated', chat: freeChat, busy: false }), true);
+  assert.equal(admitEvent(context, { type: 'chat.deleted', chatId: freeChat.id }), true);
   assert.equal(admitEvent(context, { type: 'chat.deleted', chatId: 'unseen' }), false);
 
   const first = createAccessContext({ dataDir: context.dataDir, allowProject: context.allowProject });

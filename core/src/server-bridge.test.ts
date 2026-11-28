@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { CoreEvent } from './types.js';
+import type { ChatFile, CoreEvent } from './types.js';
 import { Browser, PUBLIC_ORIGIN, configFor, listen, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
 import { createServerApp } from './server/main.js';
 import { closeAllStreams, closeSessionStreams } from './server/bridge-http.js';
@@ -199,6 +199,46 @@ test('мост: sendChat сохраняет байты Uint8Array', linux, async
   assert.deepEqual(await decode(response), { ok: true, result: undefined });
   assert.ok(received instanceof Uint8Array);
   assert.deepEqual([...received], [0, 255, 7]);
+});
+
+test('поток: чат без проекта получает busy и завершённый ответ агента', { ...linux, timeout: 10_000 }, async (t) => {
+  let release!: () => void;
+  const answer = new Promise<void>((resolve) => (release = resolve));
+  const { origin, browser } = await fixture(t, {
+    runners: {
+      claude: async () => {
+        await answer;
+        return { ok: true, text: 'Готовый ответ', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+      },
+    },
+  });
+  const created = await decode(await postCore(browser, origin, 'createChat', [{}]));
+  assert.ok(created.ok);
+  const chat = created.result as ChatFile;
+  const stream = new SseClient(await openEvents(browser, origin));
+  const nextUpdate = async (done: (event: Extract<CoreEvent, { type: 'chat.updated' }>) => boolean) => {
+    for (;;) {
+      const event = await stream.next();
+      if (event.data.type === 'chat.updated' && event.data.chat.id === chat.id && done(event.data)) return event.data;
+    }
+  };
+
+  try {
+    const sent = await decode(await postCore(browser, origin, 'sendChat', [chat.id, 'Вопрос без проекта']));
+    assert.ok(sent.ok);
+    const busy = await nextUpdate((event) => event.busy);
+    assert.equal(busy.chat.projectPath, undefined);
+
+    release();
+    const finished = await nextUpdate(
+      (event) =>
+        !event.busy && event.chat.messages.some((message) => message.role === 'assistant' && !message.pending && message.text === 'Готовый ответ'),
+    );
+    assert.equal(finished.busy, false);
+  } finally {
+    release();
+    await stream.close();
+  }
 });
 
 test('мост: настройки не содержат apiKey и окружение агентов', linux, async (t) => {

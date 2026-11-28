@@ -268,7 +268,7 @@ export function admitEvent(context: AccessContext, event: CoreEvent): boolean {
       return true;
     }
     if (event.type === 'chat.updated') {
-      if (!event.chat.projectPath || !context.allowProject(event.chat.projectPath)) return false;
+      if (event.chat.projectPath !== undefined && !context.allowProject(event.chat.projectPath)) return false;
       context.seenChats.add(event.chat.id);
       return true;
     }
