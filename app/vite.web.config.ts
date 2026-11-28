@@ -9,6 +9,7 @@ export default defineConfig({
     alias: {
       '@': resolve(__dirname, 'src/renderer/src'),
       '@purpleflow/route': resolve(__dirname, '../core/src/route.ts'),
+      '@purpleflow/server-transport': resolve(__dirname, '../core/src/server/call-registry.ts'),
       '@sentry/electron/renderer': resolve(__dirname, 'src/web/sentry-stub.ts'),
     },
   },

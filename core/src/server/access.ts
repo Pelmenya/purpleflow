@@ -5,84 +5,7 @@ import type { ChatFile } from '../model/chat.js';
 import type { CoreCommand, CoreEvent } from '../model/protocol.js';
 import type { RunFile } from '../model/run.js';
 import { RunStore } from '../store.js';
-
-export type Access = 'run' | 'chat' | 'project' | 'optionalProject' | 'command' | 'newChat' | 'list' | 'owner' | 'later';
-
-export const CORE_ACCESS = {
-  getRun: 'run',
-  getLog: 'run',
-  getDiff: 'run',
-  getChangedFiles: 'run',
-  getChangeDocs: 'run',
-  isDriving: 'run',
-  listBranches: 'run',
-  mergeCheck: 'run',
-  getAttachment: 'run',
-  getVisualShot: 'run',
-  prReady: 'run',
-  getPrStatus: 'run',
-  getPrDetails: 'run',
-  startPreview: 'run',
-  stopPreview: 'run',
-  getPreview: 'run',
-  nextPartDraft: 'run',
-  getManagerChat: 'run',
-  askManager: 'run',
-  getManagerImage: 'run',
-  resolveManagerAction: 'run',
-  getChat: 'chat',
-  updateChat: 'chat',
-  deleteChat: 'chat',
-  sendChat: 'chat',
-  allowChatMcp: 'chat',
-  grantChatFullAccess: 'chat',
-  answerChatPermission: 'chat',
-  stopChat: 'chat',
-  unqueueChat: 'chat',
-  chatToTask: 'chat',
-  getChatDiff: 'chat',
-  getChatChangedFiles: 'chat',
-  compactChat: 'chat',
-  detectProject: 'project',
-  initRepo: 'project',
-  detectCommandsAI: 'project',
-  getProjectConfig: 'project',
-  checkCommands: 'project',
-  getKnowledge: 'project',
-  saveKnowledge: 'project',
-  saveKnowledgeProfile: 'project',
-  removeKnowledgeLesson: 'project',
-  refreshProfile: 'project',
-  saveProjectConfig: 'project',
-  detectForge: 'project',
-  projectOverview: 'project',
-  forgetProject: 'project',
-  projectBranches: 'project',
-  cleanWorkingCopy: 'project',
-  checkEnvironment: 'project',
-  projectStats: 'project',
-  listChatFiles: 'project',
-  readChatFile: 'project',
-  getGitGraph: 'project',
-  getGitCommitDiff: 'project',
-  listChatSkills: 'optionalProject',
-  listOpencodeModels: 'optionalProject',
-  dispatch: 'command',
-  createChat: 'newChat',
-  listRuns: 'list',
-  listChats: 'list',
-  listProjects: 'list',
-  detectTools: 'owner',
-  installTool: 'owner',
-  detectNode: 'owner',
-  installNode: 'owner',
-  testConnection: 'owner',
-  suggestMode: 'owner',
-  chatDefaultModel: 'owner',
-  listAgyModels: 'owner',
-  getStorage: 'later',
-  cleanStorage: 'later',
-} satisfies Record<keyof CoreApi, Access>;
+import { CORE_CALLS } from './call-registry.js';
 
 export interface AccessContext {
   readonly dataDir: string;
@@ -203,7 +126,7 @@ function admitCommand(context: AccessContext, value: unknown): void {
 }
 
 export function admitCall(context: AccessContext, method: keyof CoreApi, args: unknown[]): void {
-  switch (CORE_ACCESS[method]) {
+  switch (CORE_CALLS[method].access) {
     case 'run':
       context.seenRuns.add(readAllowedRun(context, args[0]).id);
       return;

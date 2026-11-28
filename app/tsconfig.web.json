@@ -11,7 +11,8 @@
     "paths": {
       "@/*": ["./src/renderer/src/*"],
       "@purpleflow/core": ["../core/src/types.ts"],
-      "@purpleflow/route": ["../core/src/route.ts"]
+      "@purpleflow/route": ["../core/src/route.ts"],
+      "@purpleflow/server-transport": ["../core/src/server/call-registry.ts"]
     }
   },
   "include": [

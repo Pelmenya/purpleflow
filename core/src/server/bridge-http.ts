@@ -4,7 +4,8 @@ import { parse, stringify } from 'devalue';
 import { ShuttingDownError } from '../kernel.js';
 import type { CoreApi } from '../model/api.js';
 import type { CoreEvent } from '../model/protocol.js';
-import { AccessError, CORE_ACCESS } from './access.js';
+import { AccessError } from './access.js';
+import { CORE_CALLS } from './call-registry.js';
 import type { ServerConfig } from './config.js';
 import { InvalidDecisionError } from './decisions.js';
 import { HostRequestError, type Host } from './host.js';
@@ -195,7 +196,7 @@ export function createBridgeHandler(
       send(res, 403, 'Запрещено');
       return true;
     }
-    if (coreMethod !== 'runSnapshot' && !Object.hasOwn(CORE_ACCESS, coreMethod)) {
+    if (coreMethod !== 'runSnapshot' && !Object.hasOwn(CORE_CALLS, coreMethod)) {
       send(res, 404, 'Не найдено');
       return true;
     }
