@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createServerApp } from './server/main.js';
 import { DEFAULT_WEB_DIR, LOGIN_CSP, WINDOW_CSP } from './server/web-assets.js';
-import { Browser, configFor, listen, PUBLIC_ORIGIN, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
+import { Browser, configFor, coreValue, listen, makeWebDir, PUBLIC_ORIGIN, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
 
 async function webFixture(t: TestContext, built = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-server-web-')));
@@ -13,14 +13,10 @@ async function webFixture(t: TestContext, built = true) {
   const fixture = await startTestHost({ dataDir: root, project: { path: root } });
   t.after(fixture.close);
   const config = configFor(root, fixture.project, fixture.settings);
-  const webDir = path.join(root, 'web');
+  const webDir = built ? makeWebDir() : path.join(root, 'web');
   config.webDir = webDir;
   fs.mkdirSync(path.join(webDir, 'assets'), { recursive: true });
-  if (built) {
-    fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body><div id="root">Окно</div></body></html>');
-    fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход веб-сборки</body></html>');
-    fs.writeFileSync(path.join(webDir, 'assets', 'a.js'), 'export const ok = true;');
-  }
+  if (built) fs.writeFileSync(path.join(webDir, 'assets', 'a.js'), 'export const ok = true;');
   const origin = await listen(t, createServerApp(config, fixture.host));
   return { ...fixture, config, origin, root, webDir };
 }
@@ -158,17 +154,20 @@ test('веб: returnTo сохраняет единственный параме�
   assert.equal(login.headers.get('location'), returnTo);
 });
 
-test('веб: формы приёмки старой страницы ведут под /legacy', { skip: serverTestsSkip }, async (t) => {
+test('веб: снимок приёмки доступен через мост', { skip: serverTestsSkip }, async (t) => {
   const fixture = await webFixture(t);
   const run = waitingRunFixture(fixture.config.dataDir, fixture.project.path, { next: 'gate2' });
-  fixture.host.readDiff = async () => ({ run, diff: [] });
+  fixture.core.getDiff = async () => [];
   const browser = new Browser();
   assert.equal((await browser.login(fixture.origin)).status, 303);
 
-  const response = await browser.request(fixture.origin, `/legacy/runs/${run.id}`);
-  assert.equal(response.status, 200);
-  const page = await response.text();
-  const actions = [...page.matchAll(/<form[^>]+action="([^"]+)"/g)].map((match) => match[1]).filter((action) => action !== '/logout');
-  assert.ok(actions.length >= 2);
-  for (const action of actions) assert.match(action ?? '', new RegExp(`^/legacy/runs/${run.id}/`));
+  const snapshot = await coreValue<{ run: { next: string; waitId?: string }; diff: unknown[] | null }>(
+    browser,
+    fixture.origin,
+    'runSnapshot',
+    [run.id],
+  );
+  assert.equal(snapshot.run.next, 'gate2');
+  assert.equal(snapshot.run.waitId, run.waitId);
+  assert.deepEqual(snapshot.diff, []);
 });

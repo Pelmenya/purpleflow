@@ -27,7 +27,7 @@ const SECRET = 'секрет владельца';
 export function makeWebDir(): string {
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-web-'));
   fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
-  fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход</body></html>');
+  fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход веб-сборки</body></html>');
   return webDir;
 }
 
@@ -109,10 +109,16 @@ export class Browser {
 
 export type CoreReply<T = unknown> = { ok: true; result: T } | { ok: false; error: { code: string; message: string } };
 
-export async function postCore(browser: Pick<Browser, 'request'>, origin: string, method: string, body: unknown = []): Promise<Response> {
+export async function postCore(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  method: string,
+  body: unknown = [],
+  headers?: HeadersInit,
+): Promise<Response> {
   return browser.request(origin, `/api/core/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', Origin: PUBLIC_ORIGIN },
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', Origin: PUBLIC_ORIGIN, ...headers },
     body: await (await import('devalue')).stringify(body),
   });
 }

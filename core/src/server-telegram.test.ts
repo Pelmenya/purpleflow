@@ -14,6 +14,7 @@ import { startTelegram, type TelegramOptions } from './server/telegram.js';
 import {
   Browser,
   configFor,
+  coreValue,
   listen,
   makeServerStand,
   postDecision,
@@ -670,10 +671,10 @@ test('телеграм недоступен: ожидание в обзоре и
   );
   const browser = new Browser();
   await browser.login(origin);
-  const overview = await browser.request(origin, '/legacy/');
-  assert.match(await overview.text(), new RegExp(waiting.id));
+  const overview = await coreValue<Array<{ id: string }>>(browser, origin, 'listRuns');
+  assert.ok(overview.some((run) => run.id === waiting.id));
   const decision = await postDecision(browser, origin, waiting.id, { expectedWaitId: waiting.waitId!, action: 'approve' });
-  assert.equal(decision.status, 303);
+  assert.equal(decision.status, 200);
   const current = await fixture.host.readRun(waiting.id);
   assert.ok(current?.gates.some((gate) => gate.gate === 'gate1'));
 });
@@ -691,16 +692,12 @@ test('ссылка уведомления после входа открывае
   fixture.core.kernel.save(stopped);
   fixture.core.kernel.store.appendLog(stopped.id, 'Журнал остановки\n');
   const config = configFor(fixture.dataDir, fixture.project, fixture.settings);
-  config.webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-telegram-web-'));
-  t.after(() => fs.rmSync(config.webDir!, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(config.webDir, 'index.html'), '<div id="root">Окно</div>');
   const origin = await listen(t, createServerApp(config, fixture.host));
 
-  for (const [run, route, expected] of [
-    [waiting, `/runs/${waiting.id}`, /Ожидающий прогон/],
-    [stopped, `/runs/${stopped.id}/log`, /Журнал остановки/],
+  for (const [run, route] of [
+    [waiting, `/runs/${waiting.id}`],
+    [stopped, `/runs/${stopped.id}/log`],
   ] as const) {
-    const before = await fixture.host.readRun(run.id);
     const browser = new Browser();
     const anonymous = await browser.request(origin, route);
     assert.equal(anonymous.status, 303);
@@ -708,13 +705,16 @@ test('ссылка уведомления после входа открывае
     const login = await browser.login(origin, route);
     assert.equal(login.status, 303);
     assert.equal(login.headers.get('location'), route);
+    const before = await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]);
     const page = await browser.request(origin, route);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /id="root"/);
-    const legacy = await browser.request(origin, route.replace('/runs/', '/legacy/runs/'));
-    assert.equal(legacy.status, 200);
-    assert.match(await legacy.text(), expected);
-    assert.deepEqual(await fixture.host.readRun(run.id), before);
+    if (run.id === stopped.id) {
+      assert.match(await coreValue<string>(browser, origin, 'getLog', [run.id]), /Журнал остановки/);
+    } else {
+      assert.equal((await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]))?.status, 'waiting');
+    }
+    assert.deepEqual(await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]), before);
   }
 });
 
