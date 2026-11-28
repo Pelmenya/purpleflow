@@ -430,7 +430,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
                       onComments={setLineComments}
                       picked={picked}
                       onPicked={setPicked}
-                      snapshotDocs={bridge.webRun && gate === 'gate1' && d.drawer === 'gate1' ? (snapshot?.docs ?? null) : undefined}
+                      snapshotDocs={bridge.webRun && gate === 'gate1' && showPlan ? (snapshot?.docs ?? null) : undefined}
                       decisionsDisabled={decisionsDisabled}
                       decide={decide}
                     />

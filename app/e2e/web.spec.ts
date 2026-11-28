@@ -327,6 +327,82 @@ test('версия ожидания: конфликт показывает но�
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
+test('версия ожидания: конфликт через стадию «План» не смешивает документы и решение', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  const held: Route[] = [];
+  let holding = false;
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    const approve = page.getByRole('button', { name: /^Принять план/ });
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    const first = readRun(box, runId);
+    fs.writeFileSync(
+      path.join(first.worktreePath, 'openspec', 'changes', first.changeId, 'proposal.md'),
+      '# Новый план через стадию\n\n## Why\nПлан изменился независимо от показанного снимка.\n',
+    );
+    await page.getByTitle('Открыть детали «План»', { exact: true }).click();
+    await expect(page.locator('.drawer-title strong')).toHaveText('План');
+    await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
+
+    await page.route('**/api/core/runSnapshot', async (route) => {
+      if (holding) held.push(route);
+      else await route.continue();
+    });
+    holding = true;
+    const cookie = await login(service);
+    const rejected = await fetch(`${service.origin}/api/core/dispatch`, {
+      method: 'POST',
+      headers: { Origin: service.origin, Cookie: cookie },
+      body: stringify({
+        args: [{ type: 'gate.reject', runId, comment: 'Перепиши план во второй сессии' }],
+        expectedWaitId: first.waitId,
+      }),
+    });
+    expect(rejected.status).toBe(200);
+    const rejectedReply = parse(await rejected.text()) as CoreReply;
+    expect(rejectedReply.ok).toBe(true);
+    await expect
+      .poll(
+        () => {
+          const run = readRun(box, runId);
+          return run.status === 'waiting' && run.next === 'gate1' && run.waitId !== first.waitId;
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+
+    const second = readRun(box, runId);
+    fs.writeFileSync(
+      path.join(second.worktreePath, 'openspec', 'changes', second.changeId, 'proposal.md'),
+      '# Новый план через стадию\n\n## Why\nПлан возвращён из второй сессии.\n',
+    );
+    await approve.click();
+    await expect(page.locator('.actionbar-error').filter({ hasText: 'Ожидание изменилось' })).toBeVisible();
+    expect(readRun(box, runId).gates).toHaveLength(second.gates.length);
+    await expect(page.getByRole('heading', { name: 'Новый план через стадию', exact: true })).toHaveCount(0);
+
+    holding = false;
+    await Promise.all(held.splice(0).map((route) => route.continue()));
+    await expect(page.getByRole('heading', { name: 'Новый план через стадию', exact: true })).toBeVisible();
+    expect(readRun(box, runId).gates).toHaveLength(second.gates.length);
+  } finally {
+    holding = false;
+    await Promise.all(held.splice(0).map((route) => route.continue().catch(() => {})));
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
 test('версия ожидания: новый набор вопросов очищает форму после конфликта', async () => {
   const box = makeSandbox();
   let service: WebService | undefined;
