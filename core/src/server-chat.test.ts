@@ -9,16 +9,19 @@ import { test, type TestContext } from 'node:test';
 import type { AgyOptions } from './agents/agy.js';
 import { emptyUsage, type AgentRunOptions } from './agents/common.js';
 import { ShuttingDownError } from './kernel.js';
+import { openCallLedger } from './server/call-ledger.js';
 import { loadServerConfig } from './server/config.js';
 import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
   coreValue,
+  dropFirstCoreResponse,
   listen,
   makeRepo,
   makeServerStand,
   postCore,
+  postCoreRaw,
   readCore,
   serverTestsSkip,
   spawnService,
@@ -66,15 +69,27 @@ async function spawnChatService(stand: ReturnType<typeof makeServerStand>): Prom
   return spawnService(stand);
 }
 
+async function callDone(dataDir: string, requestId: string) {
+  const entry = await until(
+    () => openCallLedger(dataDir).read(requestId),
+    (value) => value?.state === 'done',
+  );
+  assert.equal(entry?.state, 'done');
+  return entry;
+}
+
 async function hostFixture(
   t: TestContext,
   hooks?: NonNullable<Parameters<typeof createServerApp>[2]>['testHooks'],
   stand = makeServerStand(t),
+  options: Pick<NonNullable<Parameters<typeof startTestHost>[0]>, 'runners'> & { dropFirst?: string[] } = {},
 ): Promise<Fixture> {
   const settings = loadServerConfig(stand.configFile).settings;
-  const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project });
+  const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project, runners: options.runners });
   t.after(fixture.close);
-  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks }));
+  let handler = createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks });
+  for (const method of options.dropFirst ?? []) handler = dropFirstCoreResponse(handler, method);
+  const origin = await listen(t, handler);
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, stand, origin, browser };
@@ -128,41 +143,110 @@ function fakeTurns(stand: ReturnType<typeof makeServerStand>): { args: string[];
 }
 
 test('чат: закрыть клиент до ответа и продолжить с другого устройства', chatTest, async (t) => {
-  const fixture = await hostFixture(t);
-  fs.writeFileSync(fixture.stand.delayFile, '800');
+  const answerStarted = deferred();
+  const answerGate = deferred();
+  let turns = 0;
+  const fixture = await hostFixture(t, undefined, makeServerStand(t), {
+    runners: {
+      claude: (async () => {
+        turns++;
+        answerStarted.open();
+        await answerGate.promise;
+        return { ok: true, text: `Ответ ${turns}`, usage: emptyUsage() };
+      }) as never,
+    },
+    dropFirst: ['createChat', 'sendChat'],
+  });
   const firstClient = fixture.browser;
-  const chatId = await createChat(firstClient, fixture.origin);
-  const firstSubmission = crypto.randomUUID();
-  assert.equal((await postMessage(firstClient, fixture.origin, chatId, firstSubmission, 'Первый вопрос')).status, 303);
+  const createBody = {
+    args: [{ projectPath: fixture.project.path, agent: 'claude', model: '', edits: false }],
+    requestId: crypto.randomUUID(),
+  };
 
-  const secondClient = new Browser();
-  assert.equal((await secondClient.login(fixture.origin, `/legacy/chats/${chatId}`)).status, 303);
-  await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => view.busy && view.chat.messages.some((message) => message.role === 'user' && message.text === 'Первый вопрос'),
-  );
-  const busyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chatId}`);
-  const busyHtml = await busyPage.text();
-  assert.match(busyHtml, /<meta http-equiv="refresh" content="2">/);
-  assert.match(busyHtml, /<fieldset disabled>[\s\S]*<textarea[^>]*name="text"[\s\S]*<button[^>]*type="submit"[\s\S]*<\/fieldset>/);
-  assert.doesNotMatch(busyHtml, /<form[^>]*disabled/);
+  try {
+    const createRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'createChat', createBody));
+    const createdCall = await callDone(fixture.dataDir, createBody.requestId);
+    await createRejection;
+    assert.equal(createdCall.status, 200);
+    assert.equal(createdCall.reply.ok, true);
+    const chat = createdCall.reply.result as ChatFile;
+    assert.ok(chat.id);
 
-  await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending),
-  );
-  const readyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chatId}`);
-  const readyHtml = await readyPage.text();
-  assert.doesNotMatch(readyHtml, /http-equiv="refresh"/);
-  assert.doesNotMatch(readyHtml, /<fieldset disabled/);
+    const secondClient = new Browser();
+    assert.equal((await secondClient.login(fixture.origin, `/legacy/chats/${chat.id}`)).status, 303);
+    const repeatedCreate = await postCoreRaw(secondClient, fixture.origin, 'createChat', createBody);
+    assert.equal(repeatedCreate.status, 200);
+    assert.deepEqual(await readCore(repeatedCreate), createdCall.reply);
+    const chats = await coreValue<{ id: string }[]>(secondClient, fixture.origin, 'listChats');
+    assert.deepEqual(chats.map((item) => item.id), [chat.id]);
 
-  fs.writeFileSync(fixture.stand.delayFile, '0');
-  assert.equal((await postMessage(secondClient, fixture.origin, chatId, crypto.randomUUID(), 'Второй вопрос')).status, 303);
-  const continued = await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => !view.busy && view.chat.messages.filter((message) => message.role === 'user').length === 2,
-  );
-  assert.equal(continued.chat.messages.filter((message) => message.role === 'assistant' && !message.pending).length, 2);
+    const bytes = new Uint8Array([0, 255, 7, 10]);
+    const sendBody = {
+      args: [chat.id, '', [{ name: 'raw.bin', data: bytes }]],
+      requestId: crypto.randomUUID(),
+    };
+    const sendRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'sendChat', sendBody));
+    const sentCall = await callDone(fixture.dataDir, sendBody.requestId);
+    await sendRejection;
+    assert.equal(sentCall.status, 200);
+    assert.deepEqual(sentCall.reply, { ok: true, result: undefined });
+    await answerStarted.promise;
+
+    const repeatedSend = await postCoreRaw(secondClient, fixture.origin, 'sendChat', sendBody);
+    assert.equal(repeatedSend.status, 200);
+    assert.deepEqual(await readCore(repeatedSend), sentCall.reply);
+    assert.equal(turns, 1);
+    const busy = await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view?.busy && view.chat.messages.filter((message) => message.role === 'user').length === 1),
+    );
+    assert.ok(busy);
+    const user = busy.chat.messages.find((message) => message.role === 'user');
+    assert.ok(user);
+    assert.equal(user.text, '');
+    assert.equal(user.attachments?.length, 1);
+    const attachment = user.attachments?.[0];
+    assert.ok(attachment);
+    assert.deepEqual([...fs.readFileSync(attachment)], [...bytes]);
+    assert.equal(fs.readdirSync(path.dirname(attachment)).length, 1);
+
+    const busyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chat.id}`);
+    const busyHtml = await busyPage.text();
+    assert.match(busyHtml, /<meta http-equiv="refresh" content="2">/);
+    assert.match(busyHtml, /<fieldset disabled>[\s\S]*<textarea[^>]*name="text"[\s\S]*<button[^>]*type="submit"[\s\S]*<\/fieldset>/);
+    assert.doesNotMatch(busyHtml, /<form[^>]*disabled/);
+
+    answerGate.open();
+    await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending)),
+    );
+    const readyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chat.id}`);
+    const readyHtml = await readyPage.text();
+    assert.doesNotMatch(readyHtml, /http-equiv="refresh"/);
+    assert.doesNotMatch(readyHtml, /<fieldset disabled/);
+
+    const continuedResponse = await postCoreRaw(secondClient, fixture.origin, 'sendChat', {
+      args: [chat.id, 'Второй вопрос'],
+      requestId: crypto.randomUUID(),
+    });
+    assert.equal(continuedResponse.status, 200);
+    assert.deepEqual(await readCore(continuedResponse), { ok: true, result: undefined });
+    const continued = await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view && !view.busy && view.chat.messages.filter((message) => message.role === 'user').length === 2),
+    );
+    assert.ok(continued);
+    assert.deepEqual(
+      continued.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+      ['', 'Второй вопрос'],
+    );
+    assert.equal(continued.chat.messages.filter((message) => message.role === 'assistant' && !message.pending).length, 2);
+    assert.deepEqual([...fs.readFileSync(attachment)], [...bytes]);
+    assert.equal(turns, 2);
+  } finally {
+    answerGate.open();
+  }
 });
 
 test('чат: создание и остановка службы', chatTest, async (t) => {
