@@ -264,14 +264,16 @@ export interface CallAdmission {
 }
 
 function projectOrRunFiles(context: AccessContext, args: unknown[]): CallAdmission {
-  if (typeof args[0] === 'string' && context.allowProject(args[0])) {
-    return { scope: [canonicalProject(context, args[0])] };
+  const value = args[0];
+  if (typeof value === 'string' && context.allowProject(value)) {
+    const projectPath = canonicalProject(context, value);
+    if (!isRunFilesPath(context, value) || path.normalize(value) === projectPath) return { scope: [projectPath] };
   }
-  if (isRunFilesPath(context, args[0])) {
+  if (isRunFilesPath(context, value)) {
     const runFiles = admitRunFiles(context, args);
     return { scope: [runFiles.projectPath], runFiles };
   }
-  return { scope: [canonicalProject(context, args[0])] };
+  return { scope: [canonicalProject(context, value)] };
 }
 
 export function admitCallDetails(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallAdmission {
