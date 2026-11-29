@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { _electron as electron, expect, test, type ElectronApplication, type Route } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Page, type Route } from '@playwright/test';
 import type { RunFile } from '@purpleflow/core';
 import { parse, stringify } from 'devalue';
 import { makeSandbox, type Sandbox } from './harness';
@@ -656,6 +657,372 @@ test('версия ожидания: вкладка «Код» у работаю
     if (app) await app.close();
     if (service) await service.stop();
     box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+const SIDEBAR_KEY = 'purpleflow.sidebarCollapsed';
+
+/** Узкий браузер телефона: ширина в CSS px, высота как у мокапов. */
+async function setWidth(page: Page, width: number, height = 740) {
+  await page.setViewportSize({ width, height });
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+}
+
+/** Режим без наведения, как на телефоне: сочетания клавиш в подсказках скрыты. */
+async function emulateTouch(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await cdp.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+  return cdp;
+}
+
+/** Горизонтальной прокрутки нет ни у страницы, ни у областей прокрутки экрана. */
+async function expectNoHorizontalScroll(page: Page) {
+  const wide = await page.evaluate(() => {
+    const out: string[] = [];
+    const doc = document.scrollingElement!;
+    if (doc.scrollWidth > window.innerWidth) out.push(`страница ${doc.scrollWidth} > ${window.innerWidth}`);
+    for (const el of document.querySelectorAll<HTMLElement>('.scroll, .main, .app'))
+      if (el.scrollWidth > el.clientWidth + 1) out.push(`${el.className} ${el.scrollWidth} > ${el.clientWidth}`);
+    return out;
+  });
+  expect(wide).toEqual([]);
+}
+
+async function waitForGate(box: Sandbox, runId: string) {
+  await expect
+    .poll(
+      () => {
+        const run = readRun(box, runId);
+        return run.status === 'waiting' && run.next === 'gate1';
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+}
+
+test('Ф8a каркас: меню', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    for (let i = 0; i < 24; i++) await createProjectChat(service, box.repo);
+    const projectUrl = `${service.origin}/projects/${encodeURIComponent(box.repo)}`;
+    const opened = await openWeb(box, service, projectUrl, errors);
+    app = opened.app;
+    const page = opened.page;
+    // Широкое сохранённое значение — панель развёрнута. На телефоне при первом открытии она всё равно свёрнута.
+    await page.evaluate((key) => localStorage.setItem(key, '0'), SIDEBAR_KEY);
+    await setWidth(page, 360);
+    await page.reload();
+    const mini = page.locator('.side-mini .side-icon').first();
+    const panel = page.getByRole('dialog', { name: 'Меню' });
+    await expect(mini).toBeVisible();
+    await expect(page.locator('aside.side')).toHaveCount(0);
+    await expect(mini).toHaveAttribute('aria-expanded', 'false');
+    const miniBox = (await mini.boundingBox())!;
+    expect(miniBox.width).toBeGreaterThanOrEqual(44);
+    expect(miniBox.height).toBeGreaterThanOrEqual(44);
+
+    // Открытие: фокус на кнопке сворачивания внутри панели, фон недоступен.
+    await mini.click();
+    await expect(panel).toBeVisible();
+    const close = panel.locator('.side-top .side-icon');
+    await expect(close).toBeFocused();
+    await expect(close).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('main.main')).toHaveAttribute('inert', '');
+    // Tab и Shift+Tab не выходят из панели.
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('aside.side')))).toBe(true);
+    }
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Shift+Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('aside.side')))).toBe(true);
+    }
+    // Длинная история прокручивается внутри панели.
+    const list = panel.locator('.side-list');
+    const scroll = await list.evaluate((el) => {
+      el.scrollTop = 10_000;
+      return { top: el.scrollTop, overflow: el.scrollHeight > el.clientHeight };
+    });
+    expect(scroll.overflow).toBe(true);
+    expect(scroll.top).toBeGreaterThan(0);
+
+    // Esc закрывает, фокус возвращается на кнопку свёрнутой панели.
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(mini).toBeFocused();
+    await expect(page.locator('main.main')).not.toHaveAttribute('inert', '');
+
+    // Касание затемнения.
+    await mini.click();
+    await expect(panel).toBeVisible();
+    await page.mouse.click(345, 400);
+    await expect(panel).toHaveCount(0);
+    await expect(mini).toBeFocused();
+
+    // Вложенные меню: открытие одного закрывает другое, первый Esc закрывает вложенное, второй — панель.
+    await mini.click();
+    const create = panel.getByRole('button', { name: /Создать/ });
+    const projects = panel.getByRole('button', { name: /^Проекты/ });
+    await create.click();
+    await expect(panel.getByRole('menuitem', { name: /Задача/ })).toBeVisible();
+    await projects.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel.getByRole('menu', { name: 'Последние проекты' })).toBeVisible();
+    await expect(panel.getByRole('menuitem', { name: /Задача/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(panel.getByRole('menu', { name: 'Последние проекты' })).toHaveCount(0);
+    await expect(projects).toBeFocused();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(mini).toBeFocused();
+    // Закрытие панели сбрасывает вложенные меню.
+    await mini.click();
+    await create.click();
+    await page.mouse.click(345, 700);
+    await expect(panel).toHaveCount(0);
+    await mini.click();
+    await expect(panel.getByRole('menuitem', { name: /Задача/ })).toHaveCount(0);
+
+    // Переход к текущему проекту через пункт меню закрывает панель.
+    await projects.click();
+    await panel.getByRole('menu', { name: 'Последние проекты' }).getByRole('menuitem', { name: /demo/ }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(page).toHaveURL(projectUrl);
+    await expect(mini).toBeFocused();
+
+    // «Что нового»: панель закрыта, фокус на «Закрыть», Esc возвращает его на кнопку панели.
+    await mini.click();
+    await panel.getByRole('button', { name: 'Что нового' }).click();
+    await expect(panel).toHaveCount(0);
+    const whatsNew = page.getByRole('dialog', { name: /Что нового|Обновились/ });
+    await expect(whatsNew).toBeVisible();
+    await expect(whatsNew.getByRole('button', { name: 'Закрыть' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(whatsNew).toHaveCount(0);
+    await expect(mini).toBeFocused();
+
+    // Переход из «Ждут вас», затем Back и Forward при открытой панели.
+    await mini.click();
+    await panel.locator('.side-group.is-attention .side-run').first().click();
+    await expect(panel).toHaveCount(0);
+    await expect(page).toHaveURL(`${service.origin}/runs/${runId}`);
+    await expect(mini).toBeFocused();
+    await mini.click();
+    await page.goBack();
+    await expect(page).toHaveURL(projectUrl);
+    await expect(panel).toHaveCount(0);
+    await mini.click();
+    await page.goForward();
+    await expect(page).toHaveURL(`${service.origin}/runs/${runId}`);
+    await expect(panel).toHaveCount(0);
+
+    // Пока меню открыто, Ctrl+Enter не решает гейт; после закрытия — одно решение.
+    const approve = page.getByRole('button', { name: /^Принять план/ });
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    let decisions = 0;
+    await page.route('**/api/core/dispatch', (route) => {
+      decisions++;
+      return route.continue();
+    });
+    await mini.click();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press('Control+Enter');
+    await page.keyboard.press('Control+Shift+Enter');
+    await page.waitForTimeout(300);
+    expect(decisions).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await page.keyboard.press('Control+Enter');
+    await expect.poll(() => decisions).toBe(1);
+    await page.waitForTimeout(300);
+    expect(decisions).toBe(1);
+    await page.unroute('**/api/core/dispatch');
+
+    // Ctrl+B сразу после переходов 600 ↔ 601: в узком режиме — временное меню, широкая запись прежняя.
+    const saved = () => page.evaluate((key) => localStorage.getItem(key), SIDEBAR_KEY);
+    await page.goto(`${service.origin}/`);
+    const task = page.getByLabel('Что сделать');
+    await task.fill('Черновик, который переживёт смену ширины');
+    await setWidth(page, 601);
+    await expect(page.locator('aside.side')).toBeVisible();
+    await page.keyboard.press('Control+b');
+    await expect(page.locator('aside.side')).toHaveCount(0);
+    expect(await saved()).toBe('1');
+    await setWidth(page, 600);
+    await expect(panel).toHaveCount(0);
+    await page.keyboard.press('Control+b');
+    await expect(panel).toBeVisible();
+    expect(await saved()).toBe('1');
+    await page.keyboard.press('Control+b');
+    await expect(panel).toHaveCount(0);
+    expect(await saved()).toBe('1');
+    await page.keyboard.press('Control+b');
+    await expect(panel).toBeVisible();
+    await setWidth(page, 601);
+    await expect(page.getByRole('dialog', { name: 'Меню' })).toHaveCount(0);
+    await expect(page.locator('aside.side')).toHaveCount(0);
+    await expect(page.locator('main.main')).not.toHaveAttribute('inert', '');
+    await page.keyboard.press('Control+b');
+    await expect(page.locator('aside.side')).toBeVisible();
+    expect(await saved()).toBe('0');
+    await setWidth(page, 600);
+    await expect(page.locator('aside.side')).toHaveCount(0);
+    await expect(panel).toHaveCount(0);
+    await expect(task).toHaveValue('Черновик, который переживёт смену ширины');
+    await mini.click();
+    await page.keyboard.press('Escape');
+    await expect(task).toHaveValue('Черновик, который переживёт смену ширины');
+    expect(await saved()).toBe('0');
+
+    // Перезагрузка закрывает мобильное меню.
+    await mini.click();
+    await expect(panel).toBeVisible();
+    await page.reload();
+    await expect(mini).toBeVisible();
+    await expect(panel).toHaveCount(0);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a каркас: проекты и новая задача', async ({}, testInfo) => {
+  // Длинный неразрывный путь и длинная ветка: «Репозиторий» обязан показать их целиком.
+  const longRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pf-${'verylongdirectorynamewithoutbreaks'.repeat(3)}-`));
+  const box = makeSandbox({ tmpRoot: longRoot });
+  const branch = `feature/${'very-long-branch-name-without-spaces'.repeat(3)}`;
+  box.git('checkout', '-qb', branch);
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  const shot = (name: string) => testInfo.outputPath(`${name}.png`);
+  try {
+    service = await startWebService(box);
+    const opened = await openWeb(box, service, `${service.origin}/projects`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+
+    // Пустой список: подсказка читается в одну колонку без горизонтальной прокрутки.
+    await expect(page.getByText('Проектов пока нет')).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: shot('01-projects-empty') });
+
+    // 01: проекты в одну колонку.
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    await page.reload();
+    await expect(page.locator('.project-card').first()).toBeVisible();
+    const cols = await page.locator('.project-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+    expect(cols).toBe(1);
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: shot('01-projects') });
+
+    // 02: меню поверх экрана.
+    await page.locator('.side-mini .side-icon').first().click();
+    await expect(page.getByRole('dialog', { name: 'Меню' })).toBeVisible();
+    const side = (await page.locator('aside.side').boundingBox())!;
+    expect(side.x).toBe(0);
+    expect(side.width).toBeLessThanOrEqual(304);
+    await page.screenshot({ path: shot('02-menu') });
+    await page.keyboard.press('Escape');
+
+    // 03: обзор проекта, длинные значения переносятся, «Открыть» под путём.
+    await page.goto(`${service.origin}/projects/${encodeURIComponent(box.repo)}`);
+    const repoCard = page.locator('.overview-card').filter({ has: page.getByRole('heading', { name: 'Репозиторий' }) });
+    await expect(repoCard.locator('.facts')).toContainText(branch);
+    const folder = repoCard.locator('.facts dd').first();
+    const pathText = folder.locator('.mono');
+    expect(await pathText.evaluate((el) => el.scrollWidth <= el.clientWidth && el.textContent!.length > 60)).toBe(true);
+    expect(await pathText.evaluate((el) => getComputedStyle(el).textOverflow)).toBe('clip');
+    const branchText = repoCard.locator('.facts dd').nth(1).locator('.mono');
+    await expect(branchText).toHaveText(branch);
+    // Прямоугольники строк текста — внутри карточки.
+    const outside = await repoCard.evaluate((card) => {
+      const c = card.getBoundingClientRect();
+      const out: string[] = [];
+      for (const el of card.querySelectorAll('.facts dd .mono')) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        for (const r of range.getClientRects())
+          if (r.left < c.left - 0.5 || r.right > c.right + 0.5) out.push(`${el.textContent} ${r.left}–${r.right} вне ${c.left}–${c.right}`);
+      }
+      return out;
+    });
+    expect(outside).toEqual([]);
+    const open = folder.getByRole('button', { name: 'Открыть' });
+    const openBox = (await open.boundingBox())!;
+    const pathBox = (await pathText.boundingBox())!;
+    expect(openBox.y).toBeGreaterThanOrEqual(pathBox.y + pathBox.height - 1);
+    // Вкладки переносятся, фон — у активной вкладки.
+    const tabs = page.locator('.page-tabs .pilltabs');
+    const onTab = tabs.locator('.tab.is-on');
+    expect(await onTab.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await tabs.locator('.pill-indicator').evaluate((el) => getComputedStyle(el).display)).toBe('none');
+    expect((await tabs.boundingBox())!.width).toBeLessThanOrEqual(360);
+    expect(await page.locator('.overview-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(1);
+    await expectNoHorizontalScroll(page);
+    await page.evaluate(() => document.querySelectorAll('.scroll').forEach((el) => (el.scrollTop = 0)));
+    await page.screenshot({ path: shot('03-project') });
+
+    // 18: новая задача в одну колонку, маршрут под описанием, кнопки от 44 px.
+    await page.goto(`${service.origin}/?project=${encodeURIComponent(box.repo)}`);
+    const task = page.getByLabel('Что сделать');
+    await expect(task).toBeVisible();
+    await task.fill('Добавить экспорт отчёта в CSV');
+    const sheet = (await page.locator('.task-sheet').boundingBox())!;
+    const aside = page.locator('.newtask-aside');
+    const asideBox = (await aside.boundingBox())!;
+    expect(asideBox.y).toBeGreaterThanOrEqual(sheet.y + sheet.height);
+    expect(Math.abs(asideBox.width - sheet.width)).toBeLessThanOrEqual(1);
+    const pick = (await page.locator('.project-pick').boundingBox())!;
+    const topbar = (await page.locator('.topbar').boundingBox())!;
+    expect(pick.width).toBeGreaterThanOrEqual(topbar.width - 2 * 16 - 1);
+    const startBtn = page.getByRole('button', { name: 'Запустить прогон' });
+    expect((await startBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator('.task-foot .kbd-hint')).toBeHidden();
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: shot('18-new-task') });
+    await aside.getByText('Где работать').scrollIntoViewIfNeeded();
+    await expect(aside.getByText('Где работать')).toBeInViewport();
+    await page.locator('.screen > .scroll').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: shot('18-new-task-end') });
+
+    // Ошибка запуска видна и не расширяет страницу.
+    await page.route('**/api/core/dispatch', (route) =>
+      route.fulfill({
+        status: 400,
+        body: stringify({ ok: false, error: { code: 'start-failed', message: `Не удалось запустить: ${'длинная-причина-'.repeat(8)}` } }),
+      }),
+    );
+    await startBtn.click();
+    await expect(page.locator('.actionbar-error')).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expect(task).toHaveValue('Добавить экспорт отчёта в CSV');
+    await page.unroute('**/api/core/dispatch');
+
+    // Широкий браузер: прежняя раскладка.
+    await setWidth(page, 1280, 900);
+    await expect(page.locator('aside.side')).toBeVisible();
+    expect(await page.locator('.side-mini').count()).toBe(0);
+    await page.screenshot({ path: shot('wide-new-task') });
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+    fs.rmSync(longRoot, { recursive: true, force: true });
   }
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
