@@ -332,9 +332,7 @@ export function loadServerConfig(file: string): ServerConfig {
     publicOrigin: publicOriginAt(file, raw.publicOrigin),
     port: integerAt(file, raw.port, 'port', 1, 65535),
     secretFile: absolutePath(file, raw.secretFile, 'secretFile'),
-    ...(raw.settingsKeyFile === undefined
-      ? {}
-      : { settingsKeyFile: absolutePath(file, raw.settingsKeyFile, 'settingsKeyFile') }),
+    ...(raw.settingsKeyFile === undefined ? {} : { settingsKeyFile: absolutePath(file, raw.settingsKeyFile, 'settingsKeyFile') }),
     ...(raw.webDir === undefined ? {} : { webDir: absolutePath(file, raw.webDir, 'webDir') }),
     ...(raw.telegram === undefined ? {} : { telegram: telegramAt(file, raw.telegram) }),
     settings,

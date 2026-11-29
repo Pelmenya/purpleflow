@@ -232,7 +232,10 @@ test('хранилище: сбой rename оставляет прежний сн
   );
   assert.deepEqual(store.getSettings(), current);
   assert.deepEqual(fs.readFileSync(snapshot), before);
-  assert.deepEqual(fs.readdirSync(path.dirname(snapshot)).filter((file) => file.includes('.tmp')), []);
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(snapshot)).filter((file) => file.includes('.tmp')),
+    [],
+  );
 });
 
 test('проекция: ключ не раскрывается, адреса очищаются, enabled отражает подстановку прокси', () => {
