@@ -301,14 +301,115 @@ async function waitForPlan(browser: Browser, origin: string, route: string): Pro
   }
 }
 
-test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+type ServerStand = ReturnType<typeof makeServerStand>;
+
+async function startServerStand<T>(
+  t: TestContext,
+  initialize: (stand: ServerStand) => Promise<T>,
+): Promise<{ stand: ServerStand; value: T }> {
   const stand = makeServerStand(t);
-  const port = await freePort();
-  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
-  config.port = port;
-  fs.writeFileSync(stand.configFile, JSON.stringify(config), { mode: 0o600 });
-  const origin = await startBuiltService(t, stand.configFile, port);
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  try {
+    const value = await initialize(stand);
+    return { stand, value };
+  } finally {
+    t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  }
+}
+
+test('очистка корня стенда при инициализации', async (t) => {
+  await t.test('синхронный отказ до создания ресурсов', async (t) => {
+    let root = '';
+    await assert.rejects(
+      startServerStand(t, (stand) => {
+        root = path.dirname(stand.dataDir);
+        throw new Error('синхронный отказ');
+      }),
+      /синхронный отказ/,
+    );
+    t.after(() => assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`));
+  });
+
+  await t.test('отказ после регистрации остановки службы', async (t) => {
+    let root = '';
+    let stopped = false;
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        t.after(() => {
+          stopped = true;
+        });
+        throw new Error('отказ после регистрации остановки службы');
+      }),
+      /отказ после регистрации остановки службы/,
+    );
+    t.after(() => {
+      assert.equal(stopped, true);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+
+  await t.test('отказ startHost', async (t) => {
+    let root = '';
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        await Promise.reject(new Error('отказ startHost'));
+      }),
+      /отказ startHost/,
+    );
+    t.after(() => assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`));
+  });
+
+  await t.test('отказ listen после регистрации host.close', async (t) => {
+    let root = '';
+    let hostClosed = false;
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        t.after(() => {
+          hostClosed = true;
+        });
+        await Promise.reject(new Error('отказ listen'));
+      }),
+      /отказ listen/,
+    );
+    t.after(() => {
+      assert.equal(hostClosed, true);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+
+  await t.test('успешный запуск', async (t) => {
+    let root = '';
+    const events: string[] = [];
+    const { value } = await startServerStand(t, async (stand) => {
+      root = path.dirname(stand.dataDir);
+      t.after(() => {
+        events.push('stop');
+        assert.equal(fs.existsSync(root), true, 'корень стенда удалён до остановки службы');
+      });
+      t.after(() => {
+        events.push('close');
+        assert.equal(fs.existsSync(root), true, 'корень стенда удалён до закрытия хоста');
+      });
+      return 'готово';
+    });
+    assert.equal(value, 'готово');
+    t.after(() => {
+      assert.deepEqual(events, ['stop', 'close']);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+});
+
+test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
+  const { stand, value: origin } = await startServerStand(t, async (stand) => {
+    const port = await freePort();
+    const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
+    config.port = port;
+    fs.writeFileSync(stand.configFile, JSON.stringify(config), { mode: 0o600 });
+    return startBuiltService(t, stand.configFile, port);
+  });
 
   const owner = new Browser();
   assert.equal((await owner.login(origin)).status, 303);
@@ -349,19 +450,19 @@ test('собранная служба: глубокая ссылка через 
 });
 
 test('истёкший вход возвращает к тому же прогону', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand(t);
-  const config = loadServerConfig(stand.configFile);
   let currentTime = Date.now();
-  const host = await startHost({
-    dataDir: config.dataDir,
-    promptsDir: config.promptsDir,
-    projects: config.projects,
-    settings: config.settings,
-    agentEnv: { HOME: process.env.HOME, PATH: process.env.PATH },
+  const { value: origin } = await startServerStand(t, async (stand) => {
+    const config = loadServerConfig(stand.configFile);
+    const host = await startHost({
+      dataDir: config.dataDir,
+      promptsDir: config.promptsDir,
+      projects: config.projects,
+      settings: config.settings,
+      agentEnv: { HOME: process.env.HOME, PATH: process.env.PATH },
+    });
+    t.after(() => host.close());
+    return listen(t, createServerApp(config, host, { now: () => currentTime }));
   });
-  t.after(() => host.close());
-  const origin = await listen(t, createServerApp(config, host, { now: () => currentTime }));
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   const browser = new Browser();
   const login = await browser.login(origin);
