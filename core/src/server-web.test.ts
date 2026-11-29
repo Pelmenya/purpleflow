@@ -22,8 +22,8 @@ async function webFixture(t: TestContext, built = true) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const fixture = await startTestHost({ dataDir: root, project: { path: root } });
   t.after(fixture.close);
-  const config = configFor(root, fixture.project, fixture.settings);
-  const webDir = built ? makeWebDir() : path.join(root, 'web');
+  const config = configFor(t, root, fixture.project, fixture.settings);
+  const webDir = built ? makeWebDir(t) : path.join(root, 'web');
   config.webDir = webDir;
   fs.mkdirSync(path.join(webDir, 'assets'), { recursive: true });
   if (built) fs.writeFileSync(path.join(webDir, 'assets', 'a.js'), 'export const ok = true;');
@@ -180,4 +180,14 @@ test('веб: снимок приёмки доступен через мост',
   assert.equal(snapshot.run.next, 'gate2');
   assert.equal(snapshot.run.waitId, run.waitId);
   assert.deepEqual(snapshot.diff, []);
+});
+
+test('веб: каталог помощника удаляется после завершения дочернего теста', async (t) => {
+  let webDir = '';
+  await t.test('создаёт временный каталог', (child) => {
+    webDir = makeWebDir(child);
+    assert.equal(fs.existsSync(webDir), true);
+  });
+
+  assert.equal(fs.existsSync(webDir), false);
 });

@@ -25,14 +25,15 @@ const env = prependPath(loadLoginShellEnv(), path.join(ROOT, 'node_modules', '.b
 export const PUBLIC_ORIGIN = 'https://purpleflow.example';
 const SECRET = 'секрет владельца';
 
-export function makeWebDir(): string {
+export function makeWebDir(t: TestContext): string {
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-web-'));
+  t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
   fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход веб-сборки</body></html>');
   return webDir;
 }
 
-export function configFor(dataDir: string, project: ServerProject, settings?: CoreSettings): ServerConfig {
+export function configFor(t: TestContext, dataDir: string, project: ServerProject, settings?: CoreSettings): ServerConfig {
   const secretFile = path.join(dataDir, 'secret');
   if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, hashSecret(SECRET), { mode: 0o600 });
   return {
@@ -42,7 +43,7 @@ export function configFor(dataDir: string, project: ServerProject, settings?: Co
     publicOrigin: PUBLIC_ORIGIN,
     port: 0,
     secretFile,
-    webDir: makeWebDir(),
+    webDir: makeWebDir(t),
     settings: settings ?? {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -329,7 +330,7 @@ export function waitingRunFixture(dataDir: string, projectPath: string, partial:
   return run;
 }
 
-export function makeServerStand(opts: { testCommand?: string } = {}) {
+export function makeServerStand(t: TestContext, opts: { testCommand?: string } = {}) {
   const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-server-')));
   const root = path.join(sandbox, 'checkout');
   const dataDir = path.join(sandbox, 'data');
@@ -372,7 +373,7 @@ export function makeServerStand(opts: { testCommand?: string } = {}) {
       publicOrigin: PUBLIC_ORIGIN,
       port: 43_210,
       secretFile,
-      webDir: makeWebDir(),
+      webDir: makeWebDir(t),
       settings: {
         toolPaths: { claude, openspec: path.join(ROOT, 'node_modules', '.bin', 'openspec') },
         agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },

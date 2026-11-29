@@ -618,7 +618,7 @@ test('настройки: проба доставлена, без раздела
   const fixture = await startTestHost();
   t.after(fixture.close);
   const bot = await startBot(t);
-  const config = configFor(fixture.dataDir, fixture.project, fixture.settings);
+  const config = configFor(t, fixture.dataDir, fixture.project, fixture.settings);
   const tokenFile = path.join(fixture.dataDir, 'telegram-token');
   fs.writeFileSync(tokenFile, 'settings-token', { mode: 0o600 });
   config.telegram = { tokenFile, chatId: 'owner', apiBase: bot.apiBase };
@@ -643,7 +643,7 @@ test('настройки: проба доставлена, без раздела
   assert.equal(bot.requests.length, 1);
   assert.match(bot.requests[0]?.text ?? '', /Пробное уведомление/);
 
-  const withoutTelegram = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project, fixture.settings), fixture.host));
+  const withoutTelegram = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host));
   const other = new Browser();
   assert.equal((await other.login(withoutTelegram)).status, 303);
   const disconnected = await other.request(withoutTelegram, '/legacy/settings');
@@ -667,7 +667,7 @@ test('телеграм недоступен: ожидание в обзоре и
   t.after(telegram.stop);
   const origin = await listen(
     t,
-    createServerApp(configFor(fixture.dataDir, fixture.project, fixture.settings), fixture.host, { telegram }),
+    createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host, { telegram }),
   );
   const browser = new Browser();
   await browser.login(origin);
@@ -691,7 +691,7 @@ test('ссылка уведомления после входа открывае
   });
   fixture.core.kernel.save(stopped);
   fixture.core.kernel.store.appendLog(stopped.id, 'Журнал остановки\n');
-  const config = configFor(fixture.dataDir, fixture.project, fixture.settings);
+  const config = configFor(t, fixture.dataDir, fixture.project, fixture.settings);
   const origin = await listen(t, createServerApp(config, fixture.host));
 
   for (const [run, route] of [
@@ -722,7 +722,7 @@ test(
   'конфиг telegram: относительный tokenFile, пустой chatId, apiBase с путём — отказ с именем поля; tokenFile 0644 — отказ startService без вызова startHost',
   integrationTest,
   async (t) => {
-    const stand = makeServerStand();
+    const stand = makeServerStand(t);
     t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
     const original = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as Record<string, unknown>;
     const invalidTelegram = (telegram: unknown): void => {
@@ -757,7 +757,7 @@ test('телеграм: очередь в каноническом катало�
   const other = tempDir(t);
   const link = path.join(aliases, 'data-link');
   fs.symlinkSync(fixture.dataDir, link, 'dir');
-  const config = configFor(link, fixture.project, fixture.settings);
+  const config = configFor(t, link, fixture.project, fixture.settings);
   config.port = 0;
   const tokenFile = path.join(fixture.dataDir, 'canonical-token');
   fs.writeFileSync(tokenFile, 'canonical-token', { mode: 0o600 });
@@ -792,7 +792,7 @@ test('служба: SIGTERM с подключённым Telegram', integrationTe
   const response = deferred();
   t.after(response.open);
   const bot = await startBot(t, () => ({ wait: response.promise }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   waitingRunFixture(stand.dataDir, stand.root, { next: 'gate1' });
@@ -810,7 +810,7 @@ test('служба: SIGTERM во время зависшей пробы', integr
   const response = deferred();
   t.after(response.open);
   const bot = await startBot(t, () => ({ wait: response.promise }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   const service = await spawnTelegramService(stand);
@@ -829,7 +829,7 @@ test('служба: SIGTERM во время зависшей пробы', integr
 
 test('служба: SIGTERM во время отсрочки после 429', integrationTest, async (t) => {
   const bot = await startBot(t, () => ({ status: 429, body: '{"parameters":{"retry_after":300}}' }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   waitingRunFixture(stand.dataDir, stand.root, { next: 'gate1' });
@@ -845,7 +845,7 @@ test('служба: SIGTERM во время отсрочки после 429', in
 
 test('служба: битая очередь Telegram — ready отклонён, хост закрыт', integrationTest, async (t) => {
   const bot = await startBot(t);
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as { port: number };

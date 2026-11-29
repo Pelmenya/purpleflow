@@ -31,7 +31,7 @@ test('ожидания: две сессии на одном gate1 — одно �
   const runId = started.status === 'started' ? started.runId : '';
   const waiting = await untilGate(fixture.core, runId, 'gate1');
   assert.ok(waiting.waitId);
-  const origin = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project), fixture.host));
   const first = new Browser();
   const second = new Browser();
   assert.equal((await first.login(origin)).status, 303);
@@ -62,7 +62,7 @@ async function waitingFixture(t: TestContext) {
   const runId = started.status === 'started' ? started.runId : '';
   const waiting = await untilGate(fixture.core, runId, 'gate1');
   assert.ok(waiting.waitId);
-  const origin = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project), fixture.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, browser, origin, runId, waiting };
@@ -213,7 +213,7 @@ test('обзор: причина ожидания и лимит видны по�
     implAttemptsLimit: 3,
   });
   const fixtures = [gate0, gate1, gate2, loop, attempts];
-  const config = configFor(first.dataDir, first.project);
+  const config = configFor(t, first.dataDir, first.project);
   const firstServer = await openServer(createServerApp(config, first.host));
   t.after(firstServer.close);
   const browser = new Browser();
@@ -228,7 +228,7 @@ test('обзор: причина ожидания и лимит видны по�
     settings: first.settings,
   });
   t.after(() => second.close());
-  const secondServer = await openServer(createServerApp(configFor(second.dataDir, second.project), second.host));
+  const secondServer = await openServer(createServerApp(configFor(t, second.dataDir, second.project), second.host));
   t.after(secondServer.close);
   const oldSession = await browser.request(secondServer.origin, '/');
   assert.equal(oldSession.status, 200);

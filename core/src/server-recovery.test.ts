@@ -64,7 +64,7 @@ function stoppedRun(store: RunStore, runId: string): Promise<RunFile> {
 }
 
 test('журнал и остановка: вход с возвратом, 403 для чужого прогона, причина ошибки после перезагрузки', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const store = new RunStore(stand.dataDir);
   const foreign = waitingRunFixture(stand.dataDir, makeRepo(), {
     next: 'gate1',
@@ -123,7 +123,7 @@ async function hostFixture(
   t: TestContext,
   opts: { stand?: ReturnType<typeof makeServerStand>; settings?: CoreSettings; fake?: ReturnType<typeof fakeClaude> } = {},
 ) {
-  const stand = opts.stand ?? makeServerStand();
+  const stand = opts.stand ?? makeServerStand(t);
   const settings = opts.settings ?? loadServerConfig(stand.configFile).settings;
   const fixture = await startTestHost({
     dataDir: stand.dataDir,
@@ -132,7 +132,7 @@ async function hostFixture(
     runners: opts.fake ? { claude: opts.fake.fn as never } : undefined,
   });
   t.after(fixture.close);
-  const origin = await listen(t, createServerApp(configFor(stand.dataDir, stand.project, settings), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, stand, settings, origin, browser };
@@ -247,7 +247,7 @@ function openspecGate(stand: ReturnType<typeof makeServerStand>): { settings: Co
 }
 
 async function stopDuringPreparation(t: TestContext, beforeInit: boolean): Promise<void> {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const gated = openspecGate(stand);
   const fixture = await hostFixture(t, { stand, settings: gated.settings });
   const startedAt = Date.now();
@@ -409,7 +409,7 @@ async function recoveredGate2(stand: ReturnType<typeof makeServerStand>, runId: 
 }
 
 test('падение процесса на реализации: тот же прогон и рабочая копия, прерванная и новая попытки', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   let service = await spawnService(stand);
   t.after(() => service.stop());
   const { runId, before, pid } = await reachImplement(service, stand);
@@ -432,7 +432,7 @@ test('падение процесса на реализации: тот же п�
 });
 
 test('SIGTERM с активным прогоном завершает дочерний процесс', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   let service = await spawnService(stand);
   t.after(() => service.stop());
   const { runId, before, pid } = await reachImplement(service, stand);
@@ -449,7 +449,7 @@ test('SIGTERM с активным прогоном завершает дочер
 });
 
 test('остановка через мост', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const service = await spawnService(stand);
   t.after(service.stop);
   const { runId } = await reachImplement(service, stand);

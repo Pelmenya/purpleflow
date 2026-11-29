@@ -128,7 +128,7 @@ test('сессия: sessionsFor создаёт каталог server тольк�
   const dataDir = tempDir(t);
   const project = path.join(dataDir, 'project');
   fs.mkdirSync(project);
-  const config = configFor(dataDir, { id: 'project', path: project });
+  const config = configFor(t, dataDir, { id: 'project', path: project });
   const file = path.join(dataDir, 'server', 'sessions.json');
   assert.equal(fs.existsSync(path.dirname(file)), false);
   const sessions = sessionsFor(config);
@@ -143,7 +143,7 @@ test('сессия: sessionsFor создаёт каталог server тольк�
 test('сессия: второй startService с другим секретом не меняет хранилище до отказа dataDir', { skip: serverTestsSkip }, async (t) => {
   const stand = await startTestHost();
   await stand.close();
-  const config = configFor(stand.dataDir, stand.project, stand.settings);
+  const config = configFor(t, stand.dataDir, stand.project, stand.settings);
   const file = path.join(stand.dataDir, 'server', 'sessions.json');
   const seeded = createSessions({ secretHash: readLoginSecret(config.secretFile), file });
   tokenOf(seeded.login('секрет владельца'));

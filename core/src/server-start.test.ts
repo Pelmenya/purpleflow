@@ -63,7 +63,7 @@ test('старт: задача из браузера продолжается п
     },
   });
   t.after(() => fixture.close());
-  const config = configFor(fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
+  const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
   const origin = await listen(
     t,
     createServerApp(config, fixture.host, {
@@ -144,7 +144,7 @@ function watchStarts(core: Orchestrator): StartRunInput[] {
 }
 
 async function appFor(t: TestContext, fixture: Fixture, opts: Parameters<typeof createServerApp>[2] = {}) {
-  const config = configFor(fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
+  const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
   const origin = await listen(t, createServerApp(config, fixture.host, opts));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);

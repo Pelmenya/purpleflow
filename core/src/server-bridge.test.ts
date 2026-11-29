@@ -29,7 +29,7 @@ async function decode(response: Response): Promise<CoreReply> {
 
 async function fixture(t: TestContext, opts: NonNullable<Parameters<typeof startTestHost>[0]> = {}) {
   const stand = await startTestHost(opts);
-  const config = configFor(stand.dataDir, stand.project, stand.settings);
+  const config = configFor(t, stand.dataDir, stand.project, stand.settings);
   const origin = await listen(t, createServerApp(config, stand.host));
   t.after(stand.close);
   t.after(() => closeAllStreams());
@@ -52,7 +52,7 @@ async function restartFixture(
     ...opts,
   });
   t.after(stand.close);
-  const origin = await listen(t, createServerApp(configFor(stand.dataDir, stand.project, stand.settings), stand.host));
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, stand.settings), stand.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...stand, origin, browser };
@@ -1075,7 +1075,7 @@ test('выход: POST /logout/all не закрывает потоки друг
 
 test('поток: закрывается по абсолютному сроку сессии после подставных часов', { ...linux, timeout: 10_000 }, async (t) => {
   const stand = await startTestHost();
-  const config = configFor(stand.dataDir, stand.project, stand.settings);
+  const config = configFor(t, stand.dataDir, stand.project, stand.settings);
   let now = 1_000;
   const sessions = createSessions({ secret: 'секрет владельца', ttlMs: 5_000, now: () => now });
   const origin = await listen(t, createServerApp(config, stand.host, { sessions, now: () => now }));
@@ -1093,7 +1093,7 @@ test('поток: закрывается по абсолютному сроку 
 
 async function expirationRace(t: TestContext) {
   const stand = await startTestHost();
-  const config = configFor(stand.dataDir, stand.project, stand.settings);
+  const config = configFor(t, stand.dataDir, stand.project, stand.settings);
   let now = 0;
   let armed = false;
   let calls = 0;
@@ -1136,7 +1136,7 @@ test('поток: истечение между guard и expiresAt не проп
 
 async function expirationReplayRace(t: TestContext, flipAt = 2): Promise<Response> {
   const stand = await startTestHost();
-  const config = configFor(stand.dataDir, stand.project, stand.settings);
+  const config = configFor(t, stand.dataDir, stand.project, stand.settings);
   let now = 0;
   let armed = false;
   let calls = 0;

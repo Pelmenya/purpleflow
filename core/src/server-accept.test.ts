@@ -32,7 +32,7 @@ function deferred(): { promise: Promise<void>; open: () => void } {
 }
 
 async function acceptanceFixture(t: TestContext, opts: { testCommand?: string } = {}) {
-  const stand = makeServerStand(opts);
+  const stand = makeServerStand(t, opts);
   const config = loadServerConfig(stand.configFile);
   const fixture = await startTestHost({ dataDir: stand.dataDir, settings: config.settings, project: stand.project });
   t.after(() => fixture.close());
@@ -77,8 +77,8 @@ test('приёмка: второй клиент видит дифф, после�
   assert.ok(snapshot.run.reviews.at(-1));
 });
 
-test('renderAcceptance: последняя запись, экранирование, пустые и двоичные', { skip: serverTestsSkip }, () => {
-  const stand = makeServerStand();
+test('renderAcceptance: последняя запись, экранирование, пустые и двоичные', { skip: serverTestsSkip }, (t) => {
+  const stand = makeServerStand(t);
   const run = waitingRunFixture(stand.dataDir, stand.root, {
     next: 'gate2',
     tests: [
@@ -354,7 +354,7 @@ test(
 );
 
 test('ревью кода: только завершить или отменить, без коммита', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const config = loadServerConfig(stand.configFile);
   const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: stand.root, encoding: 'utf8' }).trim();
   const run = waitingRunFixture(stand.dataDir, stand.root, {

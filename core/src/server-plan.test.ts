@@ -37,7 +37,7 @@ test('план: уточнение, возврат и утверждение и�
   });
   const fixture = await startTestHost({ runners: { claude: fake.fn as never } });
   t.after(() => fixture.close());
-  const origin = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project), fixture.host));
   const clientA = new Browser();
   const clientB = new Browser();
   assert.equal((await clientA.login(origin)).status, 303);
@@ -107,7 +107,7 @@ test('план: уточнение, возврат и утверждение и�
 async function browserFixture(t: TestContext, fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) })) {
   const fixture = await startTestHost({ runners: { claude: fake.fn as never } });
   t.after(() => fixture.close());
-  const origin = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project), fixture.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, fake, origin, browser };
@@ -239,7 +239,7 @@ test('план: документы и версия из одного снимк�
     },
   });
   t.after(() => fixture.close());
-  const origin = await listen(t, createServerApp(configFor(dataDir, fixture.project), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, dataDir, fixture.project), fixture.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
 

@@ -26,7 +26,7 @@ function tempDir(t: TestContext): string {
   return dir;
 }
 
-function installConfig(dir: string, dataDir = path.join(dir, 'service-data')) {
+function installConfig(t: TestContext, dir: string, dataDir = path.join(dir, 'service-data')) {
   return {
     dataDir,
     promptsDir: path.join(CHECKOUT, 'core', 'prompts'),
@@ -34,7 +34,7 @@ function installConfig(dir: string, dataDir = path.join(dir, 'service-data')) {
     publicOrigin: 'https://purpleflow.example.com',
     port: 4173,
     secretFile: path.join(dir, 'secret'),
-    webDir: makeWebDir(),
+    webDir: makeWebDir(t),
     settings: {
       toolPaths: {
         claude: path.join(dir, 'bin', 'claude'),
@@ -155,7 +155,7 @@ test('каталог данных настольного приложения о
   delete process.env.PURPLEFLOW_USER_DATA;
 
   const rejects = (dataDir: string) => {
-    const file = writeConfig(dir, installConfig(dir, dataDir));
+    const file = writeConfig(dir, installConfig(t, dir, dataDir));
     assert.throws(() => loadServerConfig(file), /dataDir.*настольного приложения/);
   };
 
@@ -175,12 +175,12 @@ test('каталог данных настольного приложения о
 
   fs.symlinkSync(path.join(dir, 'loop-b'), path.join(dir, 'loop-a'), 'dir');
   fs.symlinkSync(path.join(dir, 'loop-a'), path.join(dir, 'loop-b'), 'dir');
-  const loop = writeConfig(dir, installConfig(dir, path.join(dir, 'loop-a')));
+  const loop = writeConfig(dir, installConfig(t, dir, path.join(dir, 'loop-a')));
   assert.throws(() => loadServerConfig(loop), /слишком много символических ссылок/);
 
   fs.mkdirSync(xdg, { recursive: true });
   fs.writeFileSync(path.join(xdg, 'PurpleFlow'), 'не каталог');
-  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(dir))));
+  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(t, dir))));
 
   process.env.PURPLEFLOW_USER_DATA = path.join(dir, 'desktop-profile');
   rejects(path.join(process.env.PURPLEFLOW_USER_DATA, 'data'));
@@ -190,7 +190,7 @@ test('каталог данных настольного приложения о
   process.env.HOME = dir;
   rejects(path.join(dir, '.config', 'PurpleFlow', 'data'));
   rejects(path.join(dir, '.config', 'PS Flow', 'data'));
-  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(dir, path.join(dir, 'separate-data')))));
+  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(t, dir, path.join(dir, 'separate-data')))));
 });
 
 test(
@@ -302,7 +302,7 @@ async function waitForPlan(browser: Browser, origin: string, route: string): Pro
 }
 
 test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const port = await freePort();
   const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
@@ -349,7 +349,7 @@ test('собранная служба: глубокая ссылка через 
 });
 
 test('истёкший вход возвращает к тому же прогону', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const config = loadServerConfig(stand.configFile);
   let currentTime = Date.now();

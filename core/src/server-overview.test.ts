@@ -57,7 +57,7 @@ function saveRun(store: RunStore, projectPath: string, over: Partial<RunFile> = 
   return run;
 }
 
-function configFor(root: string, project: string, port = 0): ServerConfig {
+function configFor(t: TestContext, root: string, project: string, port = 0): ServerConfig {
   const secretFile = path.join(root, 'secret');
   if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, hashSecret(SECRET), { mode: 0o600 });
   return {
@@ -67,7 +67,7 @@ function configFor(root: string, project: string, port = 0): ServerConfig {
     publicOrigin: PUBLIC_ORIGIN,
     port,
     secretFile,
-    webDir: makeWebDir(),
+    webDir: makeWebDir(t),
     settings: {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -127,7 +127,7 @@ async function overviewFixture(t: TestContext) {
   const other = path.join(root, 'other');
   fs.mkdirSync(project);
   fs.mkdirSync(other);
-  const config = configFor(root, project);
+  const config = configFor(t, root, project);
   const store = new RunStore(config.dataDir);
   const run = saveRun(store, project);
   const foreign = saveRun(store, other, { title: 'Чужой прогон' });
@@ -203,7 +203,7 @@ test('обзор: прямая ссылка ведёт ко входу и воз
 
 test('обзор: название прогона с <script> выводится текстом', linux, async (t) => {
   const root = tempRoot(t);
-  const config = configFor(root, path.join(root, 'project'));
+  const config = configFor(t, root, path.join(root, 'project'));
   const host: Host = {
     dataDir: config.dataDir,
     async callCore() {
@@ -482,7 +482,7 @@ test('служба: небезопасный секрет — отказ без 
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   fs.chmodSync(config.secretFile, 0o644);
   let hostCalls = 0;
 
@@ -503,7 +503,7 @@ test('служба: слушает только IPv4 loopback', linux, async (t)
   const root = tempRoot(t);
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
-  const config = configFor(root, project, await freePort());
+  const config = configFor(t, root, project, await freePort());
   const listen = http.Server.prototype.listen;
   let boundHost = '';
   t.mock.method(http.Server.prototype, 'listen', function (this: http.Server, port: number, hostname: string) {
@@ -521,7 +521,7 @@ test('служба: хост получает agentEnv из buildAgentEnv', linu
   const root = tempRoot(t);
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
-  const config = configFor(root, project, await freePort());
+  const config = configFor(t, root, project, await freePort());
   const marker = 'PF_SERVICE_TEST_MARKER';
   const previous = process.env[marker];
   process.env[marker] = 'секрет службы';
@@ -549,7 +549,7 @@ test('служба: stop во время запуска хоста', linux, asyn
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
   let closeCalls = 0;
@@ -591,7 +591,7 @@ test('служба: зависший POST не задерживает stop', lin
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   const service = await startService(config, { startHost: async () => stubHost() });
   t.after(() => service.stop());
   await service.ready;
@@ -609,7 +609,7 @@ test('служба: отказ host.close() всё равно закрывает
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   const failure = new Error('Отказ закрытия хоста');
   const service = await startService(config, {
     startHost: async () =>
@@ -671,8 +671,8 @@ function spawnService(t: TestContext, configFile: string, nodeArgs: string[] = [
   return { child, exited, stderr: () => stderr };
 }
 
-function processConfig(root: string, project: string, port: number, toolPaths: ServerConfig['settings']['toolPaths'] = {}) {
-  const config = configFor(root, project, port);
+function processConfig(t: TestContext, root: string, project: string, port: number, toolPaths: ServerConfig['settings']['toolPaths'] = {}) {
+  const config = configFor(t, root, project, port);
   config.settings.toolPaths = toolPaths;
   config.settings.userConfig = false;
   const file = path.join(root, `config-${port}.json`);
@@ -760,15 +760,15 @@ test('служба: второй запуск на том же порту и н�
   const port = await freePort();
   const otherPort = await freePort();
   const tools = processTools(root);
-  const first = spawnService(t, processConfig(root, project, port, tools).file);
+  const first = spawnService(t, processConfig(t, root, project, port, tools).file);
   await waitForStatus(first, port, 200);
 
-  const samePort = spawnService(t, processConfig(root, project, port, tools).file);
+  const samePort = spawnService(t, processConfig(t, root, project, port, tools).file);
   const portResult = await withinProcessTimeout(samePort.exited);
   assert.equal(portResult.code, 1, samePort.stderr());
   assertSingleDiagnostic(samePort, 'EADDRINUSE');
 
-  const sameData = spawnService(t, processConfig(root, project, otherPort, tools).file);
+  const sameData = spawnService(t, processConfig(t, root, project, otherPort, tools).file);
   const dataResult = await withinProcessTimeout(sameData.exited);
   assert.equal(dataResult.code, 1, sameData.stderr());
   assertSingleDiagnostic(sameData, 'Каталог данных уже обслуживается');
@@ -785,7 +785,7 @@ test('служба: SIGTERM завершает агента, очередь не
   const head = initProject(project);
   const port = await freePort();
   const pidFile = path.join(root, 'agent-pids');
-  const { config, file } = processConfig(root, project, port, processTools(root, pidFile));
+  const { config, file } = processConfig(t, root, project, port, processTools(root, pidFile));
   const store = new RunStore(config.dataDir);
   const active = saveRun(store, project, {
     title: 'Активный A',
@@ -834,7 +834,7 @@ test('служба: отказ startHost и SIGTERM — код 1', processLinux,
   const ownerPort = await freePort();
   const failingPort = await freePort();
   const tools = processTools(root);
-  const owner = spawnService(t, processConfig(root, project, ownerPort, tools).file);
+  const owner = spawnService(t, processConfig(t, root, project, ownerPort, tools).file);
   await waitForStatus(owner, ownerPort, 200);
 
   const delayHost = path.join(root, 'delay-host.mjs');
@@ -851,7 +851,7 @@ net.Server.prototype.listen = function (...args) {
 };
 `,
   );
-  const failing = spawnService(t, processConfig(root, project, failingPort, tools).file, ['--import', delayHost]);
+  const failing = spawnService(t, processConfig(t, root, project, failingPort, tools).file, ['--import', delayHost]);
   await waitForStatus(failing, failingPort, 503);
   await stopProcess(failing, 1);
   assertSingleDiagnostic(failing, 'Каталог данных уже обслуживается');
