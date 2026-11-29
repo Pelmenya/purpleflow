@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { emptyUsage } from './agents/common.js';
 import { Orchestrator } from './orchestrator.js';
 import { attentionIntent, type AttentionIntent } from './server/attention.js';
-import { makeRepo, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
+import { makeRepo, fakeClaude, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
 import type { CoreSettings, RunFile } from './types.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
@@ -256,12 +256,16 @@ test('хост: intent неудачного старта и ожидания, ч
   });
   fixture.core.kernel.save(automatic);
   fixture.core.kernel.save(automatic);
-  assert.equal(events.some(({ runId }) => runId === automatic.id), false);
+  assert.equal(
+    events.some(({ runId }) => runId === automatic.id),
+    false,
+  );
   fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true });
   fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true });
-  assert.deepEqual(events.filter(({ runId }) => runId === automatic.id), [
-    { runId: automatic.id, intent: { key: `wait:${automatic.id}:auto-wait`, runId: automatic.id, kind: 'wait', reasonCode: 'gate1' } },
-  ]);
+  assert.deepEqual(
+    events.filter(({ runId }) => runId === automatic.id),
+    [{ runId: automatic.id, intent: { key: `wait:${automatic.id}:auto-wait`, runId: automatic.id, kind: 'wait', reasonCode: 'gate1' } }],
+  );
   fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true, waitDecided: true });
   assert.deepEqual(events.at(-1), { runId: automatic.id, intent: null });
 
@@ -319,6 +323,93 @@ test(
     assert.deepEqual(
       intents.map((intent) => intent.key).sort(),
       [`wait:${waiting.id}:host-wait`, `stopped:${stopped.id}:host-stop`].sort(),
+    );
+  },
+);
+
+test(
+  'автопилот: Next Parts молчит при первом сохранении и уведомляет о той же версии',
+  { skip: serverTestsSkip, timeout: 60_000 },
+  async (t) => {
+    const fake = fakeClaude({
+      proposal:
+        '# Части\n\n## Why\nНужна большая задача.\n\n## What Changes\n- Первая часть\n\n## Impact\n- `src/math.js`\n\n## Next Parts\n- Следующая часть\n',
+      implement: () => {},
+      review: () => ({ blocking: [], notes: [] }),
+    });
+    const fixture = await startTestHost({ runners: { claude: fake.fn as never } });
+    t.after(fixture.close);
+    const saves: RunFile[] = [];
+    const intents: AttentionIntent[] = [];
+    fixture.core.kernel.on((event) => {
+      if (event.type === 'run.updated' && event.run.status === 'waiting' && event.run.next === 'gate1') saves.push(event.run);
+    });
+    fixture.host.onIntentChange((_runId, intent) => {
+      if (intent) intents.push(intent);
+    });
+
+    const { runId } = await fixture.core.dispatch({
+      type: 'run.start',
+      input: {
+        projectPath: fixture.project.path,
+        task: 'Разбей задачу на части',
+        testCommand: 'node --test',
+        mode: 'task',
+        workspace: 'worktree',
+        autopilot: true,
+      },
+    });
+    let current: RunFile | undefined;
+    for (let i = 0; i < 100; i++) {
+      current = fixture.core.kernel.mustLoad(runId);
+      if (current.status === 'waiting' && current.next === 'gate1' && current.waitNeedsHuman) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(current?.waitNeedsHuman, true);
+    assert.ok(current?.waitId);
+    assert.equal(saves[0]?.waitNeedsHuman, false);
+    assert.equal(saves[0]?.waitId, current.waitId);
+    assert.equal(saves.at(-1)?.waitNeedsHuman, true);
+    assert.deepEqual(intents, [{ key: `wait:${runId}:${current.waitId}`, runId, kind: 'wait', reasonCode: 'gate1' }]);
+    assert.equal(current.gates.length, 0);
+    assert.equal(fake.prompts().length, 0);
+  },
+);
+
+test(
+  'восстановление: автоматическое и старое ожидания становятся человеческими без новой версии',
+  { skip: serverTestsSkip, timeout: 60_000 },
+  async (t) => {
+    const first = await startTestHost();
+    t.after(first.close);
+    const automatic = waitingRunFixture(first.dataDir, first.project.path, {
+      next: 'gate1',
+      waitId: 'automatic-before-restart',
+      autopilot: true,
+      waitNeedsHuman: false,
+    });
+    const legacy = waitingRunFixture(first.dataDir, first.project.path, {
+      next: 'gate2',
+      waitId: 'legacy-before-restart',
+      autopilot: true,
+    });
+    await first.close();
+
+    const second = await startTestHost({ dataDir: first.dataDir, project: { path: first.project.path }, settings: first.settings });
+    t.after(second.close);
+    const recoveredAutomatic = second.core.kernel.mustLoad(automatic.id);
+    const recoveredLegacy = second.core.kernel.mustLoad(legacy.id);
+    assert.equal(recoveredAutomatic.waitId, automatic.waitId);
+    assert.equal(recoveredAutomatic.waitNeedsHuman, true);
+    assert.equal(recoveredAutomatic.gates.length, 0);
+    assert.equal(recoveredLegacy.waitId, legacy.waitId);
+    assert.equal(recoveredLegacy.waitNeedsHuman, true);
+    assert.deepEqual(
+      second.host
+        .intents()
+        .map((intent) => intent.key)
+        .sort(),
+      [`wait:${automatic.id}:automatic-before-restart`, `wait:${legacy.id}:legacy-before-restart`].sort(),
     );
   },
 );

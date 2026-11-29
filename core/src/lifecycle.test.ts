@@ -828,6 +828,82 @@ test('попытки исчерпаны: ещё попытка с прошлой
   ]);
 });
 
+test('автопилот: выбор внимания сохраняется с новой версией и решается один раз', unix, async (t) => {
+  const { k, save } = gates(t);
+  const automatic = save({ status: 'running', next: 'implement', autopilot: true, implAttemptsUsed: 3, implAttemptsLimit: 3 });
+  const saves: RunFile[] = [];
+  k.on((event) => {
+    if (event.type === 'run.updated' && event.run.id === automatic.id && event.run.status === 'waiting') saves.push(event.run);
+  });
+  waitGate(k, automatic, 'limit');
+  const waitId = automatic.waitId;
+  assert.ok(waitId);
+  assert.equal(saves[0]?.waitNeedsHuman, false);
+  assert.equal(saves[0]?.next, 'limit');
+  assert.equal(k.mustLoad(automatic.id).autoRetried, true);
+
+  waitGate(k, k.mustLoad(automatic.id), 'limit');
+  assert.equal(k.mustLoad(automatic.id).waitId, waitId);
+  assert.equal(k.mustLoad(automatic.id).waitNeedsHuman, false);
+  for (let i = 0; i < 100 && k.mustLoad(automatic.id).gates.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(k.mustLoad(automatic.id).gates.length, 1);
+  assert.equal(k.mustLoad(automatic.id).status, 'running');
+
+  const used = save({ status: 'running', next: 'implement', autopilot: true, autoRetried: true });
+  waitGate(k, used, 'limit');
+  assert.equal(k.mustLoad(used.id).waitNeedsHuman, true);
+  const loop = save({ status: 'running', next: 'implement', autopilot: true, stuck: { items: [] } });
+  waitGate(k, loop, 'limit');
+  assert.equal(k.mustLoad(loop.id).waitNeedsHuman, true);
+  const replanned = save({ status: 'running', next: 'plan', autopilot: true, replanNote: 'Вернуть план' });
+  waitGate(k, replanned, 'gate1');
+  assert.equal(k.mustLoad(replanned.id).waitNeedsHuman, true);
+  const acceptance = save({ status: 'running', next: 'tests', autopilot: true });
+  waitGate(k, acceptance, 'gate2');
+  assert.equal(k.mustLoad(acceptance.id).waitNeedsHuman, true);
+  const manual = save({ status: 'running', next: 'plan' });
+  waitGate(k, manual, 'gate1');
+  assert.equal(k.mustLoad(manual.id).waitNeedsHuman, true);
+});
+
+test('автопилот: ручное решение раньше отложенного автоответа остаётся единственным', unix, async (t) => {
+  const { k, save } = gates(t);
+  const automatic = save({ status: 'running', next: 'implement', autopilot: true, implAttemptsUsed: 3, implAttemptsLimit: 3 });
+  waitGate(k, automatic, 'limit');
+  await decide(k, automatic.id, 'approve');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const current = k.mustLoad(automatic.id);
+  assert.equal(current.gates.length, 1);
+  assert.equal(current.gates[0]?.comment, undefined);
+  assert.equal(current.status, 'running');
+});
+
+test('автопилот: запоздалое завершение не переписывает новую версию', unix, async (t) => {
+  const { k, save } = gates(t);
+  const automatic = save({ status: 'running', next: 'implement', autopilot: true, implAttemptsUsed: 3, implAttemptsLimit: 3 });
+  let release = () => {};
+  let entered = () => {};
+  const lockEntered = new Promise<void>((resolve) => (entered = resolve));
+  const holding = k.withRunLock(automatic.id, async () => {
+    entered();
+    await new Promise<void>((resolve) => (release = resolve));
+  });
+  t.after(() => release());
+  await lockEntered;
+  waitGate(k, automatic, 'limit');
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  const replacement = k.mustLoad(automatic.id);
+  replacement.waitId = 'replacement-wait';
+  replacement.waitNeedsHuman = false;
+  k.store.save(replacement);
+  const before = k.mustLoad(automatic.id);
+
+  release();
+  await holding;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(k.mustLoad(automatic.id), before);
+});
+
 test('отмена на плане: прогон отменён, фоновые проверки прекращены', unix, async (t) => {
   const { k, save, drives } = gates(t);
   const run = save({ status: 'waiting', next: 'gate1' });

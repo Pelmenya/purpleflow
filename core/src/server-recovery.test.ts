@@ -217,6 +217,7 @@ test('остановка сериализована с решениями', reco
   assert.equal(stopped?.status, 'stopped');
   assert.equal(stopped?.stop?.reason, 'user_stop');
   assert.notEqual(stopped?.waitId, waiting.waitId);
+  assert.equal(stopped?.waitNeedsHuman, undefined);
 });
 
 test('остановка: чужой Origin', recoveryTest, async (t) => {
