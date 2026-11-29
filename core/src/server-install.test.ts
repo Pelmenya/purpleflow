@@ -13,7 +13,8 @@ import type { ServerConfig } from './server/config.js';
 import { startHost } from './server/host.js';
 import { createServerApp } from './server/main.js';
 import { hashSecret } from './server/secret.js';
-import { Browser, listen, makeServerStand, serverTestsSkip } from './server-testkit.test.js';
+import { Browser, coreValue, listen, makeServerStand, makeWebDir, postDecision, serverTestsSkip } from './server-testkit.test.js';
+import type { RunFile } from './types.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CHECKOUT = ROOT.replace(/[\\/]$/, '');
@@ -25,7 +26,7 @@ function tempDir(t: TestContext): string {
   return dir;
 }
 
-function installConfig(dir: string, dataDir = path.join(dir, 'service-data')) {
+function installConfig(t: TestContext, dir: string, dataDir = path.join(dir, 'service-data')) {
   return {
     dataDir,
     promptsDir: path.join(CHECKOUT, 'core', 'prompts'),
@@ -33,6 +34,7 @@ function installConfig(dir: string, dataDir = path.join(dir, 'service-data')) {
     publicOrigin: 'https://purpleflow.example.com',
     port: 4173,
     secretFile: path.join(dir, 'secret'),
+    webDir: makeWebDir(t),
     settings: {
       toolPaths: {
         claude: path.join(dir, 'bin', 'claude'),
@@ -153,7 +155,7 @@ test('каталог данных настольного приложения о
   delete process.env.PURPLEFLOW_USER_DATA;
 
   const rejects = (dataDir: string) => {
-    const file = writeConfig(dir, installConfig(dir, dataDir));
+    const file = writeConfig(dir, installConfig(t, dir, dataDir));
     assert.throws(() => loadServerConfig(file), /dataDir.*настольного приложения/);
   };
 
@@ -173,12 +175,12 @@ test('каталог данных настольного приложения о
 
   fs.symlinkSync(path.join(dir, 'loop-b'), path.join(dir, 'loop-a'), 'dir');
   fs.symlinkSync(path.join(dir, 'loop-a'), path.join(dir, 'loop-b'), 'dir');
-  const loop = writeConfig(dir, installConfig(dir, path.join(dir, 'loop-a')));
+  const loop = writeConfig(dir, installConfig(t, dir, path.join(dir, 'loop-a')));
   assert.throws(() => loadServerConfig(loop), /слишком много символических ссылок/);
 
   fs.mkdirSync(xdg, { recursive: true });
   fs.writeFileSync(path.join(xdg, 'PurpleFlow'), 'не каталог');
-  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(dir))));
+  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(t, dir))));
 
   process.env.PURPLEFLOW_USER_DATA = path.join(dir, 'desktop-profile');
   rejects(path.join(process.env.PURPLEFLOW_USER_DATA, 'data'));
@@ -188,7 +190,7 @@ test('каталог данных настольного приложения о
   process.env.HOME = dir;
   rejects(path.join(dir, '.config', 'PurpleFlow', 'data'));
   rejects(path.join(dir, '.config', 'PS Flow', 'data'));
-  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(dir, path.join(dir, 'separate-data')))));
+  assert.doesNotThrow(() => loadServerConfig(writeConfig(dir, installConfig(t, dir, path.join(dir, 'separate-data')))));
 });
 
 test(
@@ -281,37 +283,141 @@ async function startRun(browser: Browser, origin: string): Promise<string> {
     body: new URLSearchParams({ submissionId, task: 'Добавь mul' }),
   });
   assert.equal(started.status, 303);
-  const route = started.headers.get('location');
-  assert.ok(route && route.startsWith('/legacy/runs/'));
-  return route;
+  const runId = started.headers.get('location')?.split('/').at(-1);
+  assert.ok(runId);
+  assert.equal(started.headers.get('location'), `/legacy/runs/${runId}`);
+  return `/runs/${runId}`;
 }
 
-async function waitForPlan(browser: Browser, origin: string, route: string): Promise<void> {
+async function waitForPlan(browser: Browser, origin: string, route: string): Promise<RunFile> {
+  const runId = route.split('/').at(-1)!;
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const response = await browser.request(origin, route);
-    assert.equal(response.status, 200);
-    const text = await response.text();
-    if (text.includes('data-status="waiting"') && text.includes('<dt>Стадия</dt><dd>gate1</dd>')) return;
-    if (text.includes('data-status="stopped"')) throw new Error(`Прогон остановился до gate1: ${text}`);
-    if (Date.now() > deadline) throw new Error(`Прогон не дошёл до gate1: ${text}`);
+    const run = await coreValue<RunFile | null>(browser, origin, 'getRun', [runId]);
+    if (run?.status === 'waiting' && run.next === 'gate1') return run;
+    if (run?.status === 'stopped') throw new Error(`Прогон остановился до gate1: ${run.message ?? ''}`);
+    if (Date.now() > deadline) throw new Error(`Прогон не дошёл до gate1: ${JSON.stringify(run)}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
+type ServerStand = ReturnType<typeof makeServerStand>;
+
+async function startServerStand<T>(
+  t: TestContext,
+  initialize: (stand: ServerStand) => Promise<T>,
+): Promise<{ stand: ServerStand; value: T }> {
+  const stand = makeServerStand(t);
+  try {
+    const value = await initialize(stand);
+    return { stand, value };
+  } finally {
+    t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  }
+}
+
+test('очистка корня стенда при инициализации', async (t) => {
+  await t.test('синхронный отказ до создания ресурсов', async (t) => {
+    let root = '';
+    await assert.rejects(
+      startServerStand(t, (stand) => {
+        root = path.dirname(stand.dataDir);
+        throw new Error('синхронный отказ');
+      }),
+      /синхронный отказ/,
+    );
+    t.after(() => assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`));
+  });
+
+  await t.test('отказ после регистрации остановки службы', async (t) => {
+    let root = '';
+    let stopped = false;
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        t.after(() => {
+          stopped = true;
+        });
+        throw new Error('отказ после регистрации остановки службы');
+      }),
+      /отказ после регистрации остановки службы/,
+    );
+    t.after(() => {
+      assert.equal(stopped, true);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+
+  await t.test('отказ startHost', async (t) => {
+    let root = '';
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        await Promise.reject(new Error('отказ startHost'));
+      }),
+      /отказ startHost/,
+    );
+    t.after(() => assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`));
+  });
+
+  await t.test('отказ listen после регистрации host.close', async (t) => {
+    let root = '';
+    let hostClosed = false;
+    await assert.rejects(
+      startServerStand(t, async (stand) => {
+        root = path.dirname(stand.dataDir);
+        t.after(() => {
+          hostClosed = true;
+        });
+        await Promise.reject(new Error('отказ listen'));
+      }),
+      /отказ listen/,
+    );
+    t.after(() => {
+      assert.equal(hostClosed, true);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+
+  await t.test('успешный запуск', async (t) => {
+    let root = '';
+    const events: string[] = [];
+    const { value } = await startServerStand(t, async (stand) => {
+      root = path.dirname(stand.dataDir);
+      t.after(() => {
+        events.push('stop');
+        assert.equal(fs.existsSync(root), true, 'корень стенда удалён до остановки службы');
+      });
+      t.after(() => {
+        events.push('close');
+        assert.equal(fs.existsSync(root), true, 'корень стенда удалён до закрытия хоста');
+      });
+      return 'готово';
+    });
+    assert.equal(value, 'готово');
+    t.after(() => {
+      assert.deepEqual(events, ['stop', 'close']);
+      assert.equal(fs.existsSync(root), false, `корень стенда не удалён: ${root}`);
+    });
+  });
+});
+
 test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand();
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true }));
-  const port = await freePort();
-  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
-  config.port = port;
-  fs.writeFileSync(stand.configFile, JSON.stringify(config), { mode: 0o600 });
-  const origin = await startBuiltService(t, stand.configFile, port);
+  const { stand, value: origin } = await startServerStand(t, async (stand) => {
+    const port = await freePort();
+    const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
+    config.port = port;
+    fs.writeFileSync(stand.configFile, JSON.stringify(config), { mode: 0o600 });
+    return startBuiltService(t, stand.configFile, port);
+  });
 
   const owner = new Browser();
   assert.equal((await owner.login(origin)).status, 303);
   const runRoute = await startRun(owner, origin);
-  await waitForPlan(owner, origin, runRoute);
+  const gate1 = await waitForPlan(owner, origin, runRoute);
+  const runId = runRoute.split('/').at(-1)!;
+  const decided = await postDecision(owner, origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' });
+  assert.equal(decided.status, 200);
   assert.ok(fs.readFileSync(stand.fakeLog, 'utf8').trim());
 
   const anonymous = new Browser();
@@ -324,7 +430,9 @@ test('собранная служба: глубокая ссылка через 
   const entered = await anonymous.login(origin, returnTo!);
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get('location'), runRoute);
-  assert.equal((await anonymous.request(origin, runRoute)).status, 200);
+  const enteredPage = await anonymous.request(origin, runRoute);
+  assert.equal(enteredPage.status, 200);
+  assert.match(await enteredPage.text(), /id="root"/);
 
   const loggedOut = await anonymous.request(origin, '/logout', { method: 'POST' });
   assert.equal(loggedOut.status, 303);
@@ -336,23 +444,25 @@ test('собранная служба: глубокая ссылка через 
   const reentered = await anonymous.login(origin, runRoute);
   assert.equal(reentered.status, 303);
   assert.equal(reentered.headers.get('location'), runRoute);
-  assert.equal((await anonymous.request(origin, runRoute)).status, 200);
+  const reenteredPage = await anonymous.request(origin, runRoute);
+  assert.equal(reenteredPage.status, 200);
+  assert.match(await reenteredPage.text(), /id="root"/);
 });
 
 test('истёкший вход возвращает к тому же прогону', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
-  const stand = makeServerStand();
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true }));
-  const config = loadServerConfig(stand.configFile);
   let currentTime = Date.now();
-  const host = await startHost({
-    dataDir: config.dataDir,
-    promptsDir: config.promptsDir,
-    projects: config.projects,
-    settings: config.settings,
-    agentEnv: { HOME: process.env.HOME, PATH: process.env.PATH },
+  const { value: origin } = await startServerStand(t, async (stand) => {
+    const config = loadServerConfig(stand.configFile);
+    const host = await startHost({
+      dataDir: config.dataDir,
+      promptsDir: config.promptsDir,
+      projects: config.projects,
+      settings: config.settings,
+      agentEnv: { HOME: process.env.HOME, PATH: process.env.PATH },
+    });
+    t.after(() => host.close());
+    return listen(t, createServerApp(config, host, { now: () => currentTime }));
   });
-  t.after(() => host.close());
-  const origin = await listen(t, createServerApp(config, host, { now: () => currentTime }));
 
   const browser = new Browser();
   const login = await browser.login(origin);

@@ -14,6 +14,7 @@ import { startTelegram, type TelegramOptions } from './server/telegram.js';
 import {
   Browser,
   configFor,
+  coreValue,
   listen,
   makeServerStand,
   postDecision,
@@ -373,7 +374,12 @@ test('телеграм: рестарт после сохранённого deliv
   const host = new FakeHost([delivered, delayed]);
   let now = 5_000_000;
   const first = startHandle(t, { dataDir, apiBase: bot.apiBase, host, now: () => now });
-  await waitFor(() => bot.requests.length === 2, 'Первый запуск не обработал очередь');
+  // stop() обрывает отправку без записи исхода: до остановки ждём оба исхода в очереди, а не запросы к боту.
+  await waitFor(() => {
+    const queue = new Map(readQueue(dataDir).map((entry) => [entry.key, entry]));
+    return queue.get(delivered.key)?.state === 'delivered' && Boolean(queue.get(delayed.key)?.lastError);
+  }, 'Первый запуск не обработал очередь');
+  assert.equal(bot.requests.length, 2);
   await first.stop();
 
   now += 1_000;
@@ -618,7 +624,7 @@ test('настройки: проба доставлена, без раздела
   const fixture = await startTestHost();
   t.after(fixture.close);
   const bot = await startBot(t);
-  const config = configFor(fixture.dataDir, fixture.project, fixture.settings);
+  const config = configFor(t, fixture.dataDir, fixture.project, fixture.settings);
   const tokenFile = path.join(fixture.dataDir, 'telegram-token');
   fs.writeFileSync(tokenFile, 'settings-token', { mode: 0o600 });
   config.telegram = { tokenFile, chatId: 'owner', apiBase: bot.apiBase };
@@ -643,7 +649,7 @@ test('настройки: проба доставлена, без раздела
   assert.equal(bot.requests.length, 1);
   assert.match(bot.requests[0]?.text ?? '', /Пробное уведомление/);
 
-  const withoutTelegram = await listen(t, createServerApp(configFor(fixture.dataDir, fixture.project, fixture.settings), fixture.host));
+  const withoutTelegram = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host));
   const other = new Browser();
   assert.equal((await other.login(withoutTelegram)).status, 303);
   const disconnected = await other.request(withoutTelegram, '/legacy/settings');
@@ -667,14 +673,14 @@ test('телеграм недоступен: ожидание в обзоре и
   t.after(telegram.stop);
   const origin = await listen(
     t,
-    createServerApp(configFor(fixture.dataDir, fixture.project, fixture.settings), fixture.host, { telegram }),
+    createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host, { telegram }),
   );
   const browser = new Browser();
   await browser.login(origin);
-  const overview = await browser.request(origin, '/legacy/');
-  assert.match(await overview.text(), new RegExp(waiting.id));
+  const overview = await coreValue<Array<{ id: string }>>(browser, origin, 'listRuns');
+  assert.ok(overview.some((run) => run.id === waiting.id));
   const decision = await postDecision(browser, origin, waiting.id, { expectedWaitId: waiting.waitId!, action: 'approve' });
-  assert.equal(decision.status, 303);
+  assert.equal(decision.status, 200);
   const current = await fixture.host.readRun(waiting.id);
   assert.ok(current?.gates.some((gate) => gate.gate === 'gate1'));
 });
@@ -691,17 +697,13 @@ test('ссылка уведомления после входа открывае
   });
   fixture.core.kernel.save(stopped);
   fixture.core.kernel.store.appendLog(stopped.id, 'Журнал остановки\n');
-  const config = configFor(fixture.dataDir, fixture.project, fixture.settings);
-  config.webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-telegram-web-'));
-  t.after(() => fs.rmSync(config.webDir!, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(config.webDir, 'index.html'), '<div id="root">Окно</div>');
+  const config = configFor(t, fixture.dataDir, fixture.project, fixture.settings);
   const origin = await listen(t, createServerApp(config, fixture.host));
 
-  for (const [run, route, expected] of [
-    [waiting, `/runs/${waiting.id}`, /Ожидающий прогон/],
-    [stopped, `/runs/${stopped.id}/log`, /Журнал остановки/],
+  for (const [run, route] of [
+    [waiting, `/runs/${waiting.id}`],
+    [stopped, `/runs/${stopped.id}/log`],
   ] as const) {
-    const before = await fixture.host.readRun(run.id);
     const browser = new Browser();
     const anonymous = await browser.request(origin, route);
     assert.equal(anonymous.status, 303);
@@ -709,13 +711,16 @@ test('ссылка уведомления после входа открывае
     const login = await browser.login(origin, route);
     assert.equal(login.status, 303);
     assert.equal(login.headers.get('location'), route);
+    const before = await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]);
     const page = await browser.request(origin, route);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /id="root"/);
-    const legacy = await browser.request(origin, route.replace('/runs/', '/legacy/runs/'));
-    assert.equal(legacy.status, 200);
-    assert.match(await legacy.text(), expected);
-    assert.deepEqual(await fixture.host.readRun(run.id), before);
+    if (run.id === stopped.id) {
+      assert.match(await coreValue<string>(browser, origin, 'getLog', [run.id]), /Журнал остановки/);
+    } else {
+      assert.equal((await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]))?.status, 'waiting');
+    }
+    assert.deepEqual(await coreValue<typeof run | null>(browser, origin, 'getRun', [run.id]), before);
   }
 });
 
@@ -723,7 +728,7 @@ test(
   'конфиг telegram: относительный tokenFile, пустой chatId, apiBase с путём — отказ с именем поля; tokenFile 0644 — отказ startService без вызова startHost',
   integrationTest,
   async (t) => {
-    const stand = makeServerStand();
+    const stand = makeServerStand(t);
     t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
     const original = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as Record<string, unknown>;
     const invalidTelegram = (telegram: unknown): void => {
@@ -758,7 +763,7 @@ test('телеграм: очередь в каноническом катало�
   const other = tempDir(t);
   const link = path.join(aliases, 'data-link');
   fs.symlinkSync(fixture.dataDir, link, 'dir');
-  const config = configFor(link, fixture.project, fixture.settings);
+  const config = configFor(t, link, fixture.project, fixture.settings);
   config.port = 0;
   const tokenFile = path.join(fixture.dataDir, 'canonical-token');
   fs.writeFileSync(tokenFile, 'canonical-token', { mode: 0o600 });
@@ -793,7 +798,7 @@ test('служба: SIGTERM с подключённым Telegram', integrationTe
   const response = deferred();
   t.after(response.open);
   const bot = await startBot(t, () => ({ wait: response.promise }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   waitingRunFixture(stand.dataDir, stand.root, { next: 'gate1' });
@@ -811,7 +816,7 @@ test('служба: SIGTERM во время зависшей пробы', integr
   const response = deferred();
   t.after(response.open);
   const bot = await startBot(t, () => ({ wait: response.promise }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   const service = await spawnTelegramService(stand);
@@ -830,7 +835,7 @@ test('служба: SIGTERM во время зависшей пробы', integr
 
 test('служба: SIGTERM во время отсрочки после 429', integrationTest, async (t) => {
   const bot = await startBot(t, () => ({ status: 429, body: '{"parameters":{"retry_after":300}}' }));
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   waitingRunFixture(stand.dataDir, stand.root, { next: 'gate1' });
@@ -846,7 +851,7 @@ test('служба: SIGTERM во время отсрочки после 429', in
 
 test('служба: битая очередь Telegram — ready отклонён, хост закрыт', integrationTest, async (t) => {
   const bot = await startBot(t);
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   t.after(() => fs.rmSync(path.dirname(stand.configFile), { recursive: true, force: true }));
   addTelegramConfig(stand, bot.apiBase);
   const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as { port: number };

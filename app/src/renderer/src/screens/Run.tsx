@@ -11,6 +11,7 @@ import {
   ScrollText,
   TriangleAlert,
 } from 'lucide-react';
+import type { CoreCommand } from '@purpleflow/core';
 import { GitView } from '../components/GitView';
 import { ChatFiles } from './ChatFiles';
 import { useEffect, useRef, useState } from 'react';
@@ -29,6 +30,7 @@ import { Banner, LongRunBanner, Warnings } from './run/RunHeader';
 import { RunTitle } from './run/RunTitle';
 import { StageDrawer } from './run/StageDrawer';
 import { useRunGate } from './run/useRunGate';
+import { useRunSnapshot } from './run/useRunSnapshot';
 import { useStageDrawer } from './run/useStageDrawer';
 import { MergeCheckNote, useMergeCheck } from './run/MergeCheckNote';
 import { currentStage, reviewFixText, unstableText, withPicked } from './run/util';
@@ -41,6 +43,7 @@ const GATE_ACTIONS = ['approve', 'reject', 'cancel', 'accept', 'fix', 'skip'];
 export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
   const { state, loadRun, go } = useStore();
   const run = state.details[runId];
+  const { snapshot, reload: reloadSnapshot } = useRunSnapshot(runId);
   const [view, setView] = useState<View>(tab ?? 'timeline');
   const d = useStageDrawer(run, () => setView('code'));
   const { comment, setComment, lineComments, setLineComments, picked, setPicked } = useRunGate(runId);
@@ -143,7 +146,19 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
       setBusy(null);
     }
   };
-  const dispatch = bridge.core.dispatch;
+  const decide = async (command: CoreCommand) => {
+    if (!bridge.webRun) return bridge.core.dispatch(command);
+    const expectedWaitId = snapshot?.run.waitId;
+    if (!expectedWaitId) throw new Error('Снимок ожидания ещё не готов');
+    try {
+      return await bridge.webRun.decide(command, { expectedWaitId });
+    } catch (error) {
+      if ((error as Error & { code?: string }).code === 'wait-conflict') reloadSnapshot();
+      throw error;
+    }
+  };
+  const dispatch = decide;
+  const decisionsDisabled = Boolean(bridge.webRun && !snapshot?.run.waitId);
   const agentLive = agentScreen.live || (run.status === 'running' && run.next === 'visual');
   const canRunApp = projectRun || Boolean(run.runCommand && run.appUrl) || preview.state.status !== 'idle';
   const openApp = () => {
@@ -153,30 +168,36 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
   };
 
   const live = run.status === 'running' || run.status === 'waiting';
+  const gateRun = bridge.webRun && snapshot ? snapshot.run : run;
   const gate =
-    run.status === 'waiting' || (run.status === 'stopped' && (run.next === 'gate1' || run.next === 'gate2' || run.next === 'limit'))
-      ? run.next
+    gateRun.status === 'waiting' ||
+    (gateRun.status === 'stopped' && (gateRun.next === 'gate1' || gateRun.next === 'gate2' || gateRun.next === 'limit'))
+      ? gateRun.next
       : null;
   const showPlan = d.drawer === 'plan' || d.drawer === 'gate1';
-  const lastReview = run.reviews.at(-1);
-  const lastVisual = run.visuals?.at(-1);
-  const unstableChecks = (run.tests.at(-1)?.checks ?? []).filter((x) => x.unstable);
+  const lastReview = gateRun.reviews.at(-1);
+  const lastVisual = gateRun.visuals?.at(-1);
+  const unstableChecks = (gateRun.tests.at(-1)?.checks ?? []).filter((x) => x.unstable);
   const accNotes =
     (lastReview ? lastReview.blocking.length + lastReview.notes.length : 0) +
     (lastVisual ? lastVisual.blocking.length + lastVisual.notes.length : 0) +
     lineComments.length;
   /** Вкладка «Замечания» — когда ревьюер или визуальная проверка уже что-то сказали, или на приёмке (там и свои замечания). */
-  const hasNotes = run.reviews.length > 0 || Boolean(run.visuals?.length) || gate === 'gate2';
+  const hasNotes = gateRun.reviews.length > 0 || Boolean(gateRun.visuals?.length) || gate === 'gate2';
 
-  const codeReview = run.mode === 'review' && gate === 'gate2';
+  const codeReview = gateRun.mode === 'review' && gate === 'gate2';
   /** Ревью кода: завершить разбор и отнести выбранное туда, где исправят, — в новую задачу или, для незакоммиченных правок, в чат. */
   const fixReview = () =>
     act('fix', async () => {
-      const text = reviewFixText(run.review?.label ?? 'код', comment, picked, lineComments);
+      const text = reviewFixText(gateRun.review?.label ?? 'код', comment, picked, lineComments);
       await dispatch({ type: 'gate.approve', runId, comment: text });
       setPicked([]);
-      if (run.review?.target.kind === 'uncommitted') go({ name: 'chat', project: run.projectPath, text });
-      else go({ name: 'new', draft: { projectPath: run.projectPath, task: text, attachments: [], baseBranch: run.baseBranch, rest: [] } });
+      if (gateRun.review?.target.kind === 'uncommitted') go({ name: 'chat', project: gateRun.projectPath, text });
+      else
+        go({
+          name: 'new',
+          draft: { projectPath: gateRun.projectPath, task: text, attachments: [], baseBranch: gateRun.baseBranch, rest: [] },
+        });
     });
 
   const gateBar =
@@ -184,6 +205,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
       <ClarifyGateBar
         busy={busy}
         error={error}
+        decisionsDisabled={decisionsDisabled}
         onCancel={() => act('cancel', () => dispatch({ type: 'gate.cancel', runId }))}
         onSkip={() => act('skip', () => dispatch({ type: 'gate.answer', runId, answers: [] }))}
       />
@@ -196,16 +218,17 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
           lineCount={lineComments.length}
           busy={busy}
           error={error}
+          decisionsDisabled={decisionsDisabled}
           onApprove={() => act('approve', () => dispatch({ type: 'gate.approve', runId, comment }))}
           onReject={() => act('reject', () => dispatch({ type: 'gate.reject', runId, comment, lineComments }))}
           onCancel={() => act('cancel', () => dispatch({ type: 'gate.cancel', runId }))}
           onAccept={gate === 'limit' ? () => act('accept', () => dispatch({ type: 'gate.accept', runId })) : undefined}
-          acceptTo={gate === 'limit' ? acceptTarget(run) : undefined}
-          stuck={gate === 'limit' ? run.stuck?.items : undefined}
+          acceptTo={gate === 'limit' ? acceptTarget(gateRun) : undefined}
+          stuck={gate === 'limit' ? gateRun.stuck?.items : undefined}
           codeReview={
             codeReview
               ? {
-                  fixTo: run.review?.target.kind === 'uncommitted' ? 'chat' : 'task',
+                  fixTo: gateRun.review?.target.kind === 'uncommitted' ? 'chat' : 'task',
                   findings: (lastReview?.blocking.length ?? 0) + (lastReview?.notes.length ?? 0),
                 }
               : undefined
@@ -326,11 +349,13 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
             )}
             {(view === 'code' || view === 'notes') && (
               <CodePane
-                run={run}
+                run={gate === 'gate2' ? gateRun : run}
                 changed={changed}
                 tools={tabTools}
                 tab={view}
                 onTab={setView}
+                snapshotDiff={bridge.webRun && gate === 'gate2' ? (snapshot?.diff ?? null) : undefined}
+                onSnapshotReload={bridge.webRun && gate === 'gate2' ? reloadSnapshot : undefined}
                 accept={
                   gate === 'gate2'
                     ? {
@@ -341,9 +366,9 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
                         // Ревью кода сводку изменений не готовит — не показываем вечное «готовится».
                         summary: codeReview
                           ? undefined
-                          : run.changeSummary?.attempt === run.attempts.filter((a) => a.stage === 'gate2').length
-                            ? run.changeSummary.text
-                            : run.status === 'waiting'
+                          : gateRun.changeSummary?.attempt === gateRun.attempts.filter((a) => a.stage === 'gate2').length
+                            ? gateRun.changeSummary.text
+                            : gateRun.status === 'waiting'
                               ? null
                               : undefined,
                         banner: (
@@ -397,7 +422,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
                 <div className="split-right">
                   {d.drawer && (
                     <StageDrawer
-                      run={run}
+                      run={bridge.webRun && gate && snapshot ? snapshot.run : run}
                       runId={runId}
                       drawer={{ ...d, drawer: d.drawer }}
                       gate={gate}
@@ -405,6 +430,9 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
                       onComments={setLineComments}
                       picked={picked}
                       onPicked={setPicked}
+                      snapshotDocs={bridge.webRun && gate === 'gate1' && showPlan ? (snapshot?.docs ?? null) : undefined}
+                      decisionsDisabled={decisionsDisabled}
+                      decide={decide}
                     />
                   )}
                 </div>

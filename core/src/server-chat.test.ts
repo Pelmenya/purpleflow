@@ -63,12 +63,12 @@ async function spawnChatService(stand: ReturnType<typeof makeServerStand>): Prom
 async function hostFixture(
   t: TestContext,
   hooks?: NonNullable<Parameters<typeof createServerApp>[2]>['testHooks'],
-  stand = makeServerStand(),
+  stand = makeServerStand(t),
 ): Promise<Fixture> {
   const settings = loadServerConfig(stand.configFile).settings;
   const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project });
   t.after(fixture.close);
-  const origin = await listen(t, createServerApp(configFor(stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks }));
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks }));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, stand, origin, browser };
@@ -373,7 +373,7 @@ test('чат: обрыв соединения после сохранения с
 });
 
 test('чат: рестарт службы во время ответа', chatTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const store = new RunStore(stand.dataDir);
   let service = await spawnChatService(stand);
   t.after(() => service.stop());

@@ -10,7 +10,12 @@ const BRANCHES = 75;
 const FUNCTIONS = 85;
 
 type Metric = 'LF' | 'LH' | 'BRF' | 'BRH' | 'FNF' | 'FNH';
-type CoverageRecord = Record<Metric, number> & { file: string; hits: Map<number, number> };
+type CoverageRecord = Record<Metric, number> & {
+  file: string;
+  hits: Map<number, number>;
+  functionLines: Map<string, number>;
+  calledFunctionLines: Set<number>;
+};
 
 function serverModules(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -26,7 +31,18 @@ function parseLcov(text: string): CoverageRecord[] {
   let current: CoverageRecord | null = null;
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith('SF:')) {
-      current = { file: line.slice(3), LF: 0, LH: 0, BRF: 0, BRH: 0, FNF: 0, FNH: 0, hits: new Map() };
+      current = {
+        file: line.slice(3),
+        LF: 0,
+        LH: 0,
+        BRF: 0,
+        BRH: 0,
+        FNF: 0,
+        FNH: 0,
+        hits: new Map(),
+        functionLines: new Map(),
+        calledFunctionLines: new Set(),
+      };
       continue;
     }
     if (!current) continue;
@@ -37,6 +53,11 @@ function parseLcov(text: string): CoverageRecord[] {
     }
     const hit = /^DA:(\d+),(\d+)/.exec(line);
     if (hit) current.hits.set(Number(hit[1]), Number(hit[2]));
+    const definition = /^FN:(\d+),(.*)$/.exec(line);
+    if (definition) current.functionLines.set(definition[2]!, Number(definition[1]));
+    const call = /^FNDA:(\d+),(.*)$/.exec(line);
+    const functionLine = call && Number(call[1]) > 0 ? current.functionLines.get(call[2]!) : undefined;
+    if (functionLine !== undefined) current.calledFunctionLines.add(functionLine);
     const metric = /^(LF|LH|BRF|BRH|FNF|FNH):(\d+)$/.exec(line);
     if (metric) current[metric[1] as Metric] = Number(metric[2]);
   }
@@ -46,7 +67,10 @@ function parseLcov(text: string): CoverageRecord[] {
 // LF и LH без строк, стёртых компиляцией (импорт и объявления типов): иначе порог зависел бы от версии Node.
 function withoutErasedLines(record: CoverageRecord, file: string): CoverageRecord {
   if (record.hits.size === 0 || !fs.existsSync(file)) return record;
-  return { ...record, ...countLines(record.hits, erasedLines(fs.readFileSync(file, 'utf8'))) };
+  const hits = new Map(record.hits);
+  // V8 может оставить DA:0 на строке объявления функции, вызов которой подтверждён через FNDA.
+  for (const line of record.calledFunctionLines) if (hits.get(line) === 0) hits.set(line, 1);
+  return { ...record, ...countLines(hits, erasedLines(fs.readFileSync(file, 'utf8'))) };
 }
 
 function percent(hit: number, total: number) {

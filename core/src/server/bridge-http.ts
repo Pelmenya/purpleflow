@@ -4,9 +4,11 @@ import { parse, stringify } from 'devalue';
 import { ShuttingDownError } from '../kernel.js';
 import type { CoreApi } from '../model/api.js';
 import type { CoreEvent } from '../model/protocol.js';
-import { AccessError, CORE_ACCESS } from './access.js';
+import { AccessError } from './access.js';
+import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS } from './call-registry.js';
 import type { ServerConfig } from './config.js';
-import type { Host } from './host.js';
+import { InvalidDecisionError } from './decisions.js';
+import { HostRequestError, type Host } from './host.js';
 import { checkOrigin, readBody, rejectBody } from './session.js';
 
 const BODY_LIMIT = 32 * 1024 * 1024;
@@ -194,7 +196,7 @@ export function createBridgeHandler(
       send(res, 403, 'Запрещено');
       return true;
     }
-    if (!Object.hasOwn(CORE_ACCESS, coreMethod)) {
+    if (coreMethod !== 'runSnapshot' && !Object.hasOwn(CORE_CALLS, coreMethod)) {
       send(res, 404, 'Не найдено');
       return true;
     }
@@ -205,22 +207,89 @@ export function createBridgeHandler(
     }
     if (body.kind === 'aborted') return true;
 
-    let args: unknown;
+    let parsed: unknown;
     try {
-      args = parse(body.body);
+      parsed = parse(body.body);
     } catch {
       send(res, 400, 'Некорректное тело');
       return true;
     }
-    if (!Array.isArray(args)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      send(res, 400, 'Некорректное тело');
+      return true;
+    }
+    const envelope = parsed as Record<string, unknown>;
+    if (
+      !Object.hasOwn(envelope, 'args') ||
+      !Array.isArray(envelope.args) ||
+      Object.keys(envelope).some((key) => key !== 'args' && key !== 'expectedWaitId' && key !== 'requestId')
+    ) {
+      send(res, 400, 'Некорректное тело');
+      return true;
+    }
+    const args = envelope.args;
+    let expectedWaitId: string | undefined;
+    if (Object.hasOwn(envelope, 'expectedWaitId')) {
+      if (typeof envelope.expectedWaitId !== 'string' || envelope.expectedWaitId.length === 0) {
+        send(res, 400, 'Некорректное тело');
+        return true;
+      }
+      expectedWaitId = envelope.expectedWaitId;
+    }
+    let requestId: string | undefined;
+    if (Object.hasOwn(envelope, 'requestId')) {
+      if (
+        typeof envelope.requestId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(envelope.requestId)
+      ) {
+        send(res, 400, 'Некорректное тело');
+        return true;
+      }
+      requestId = envelope.requestId;
+    }
+    let kind: 'read' | 'write';
+    let commandType: string | undefined;
+    if (coreMethod === 'dispatch') {
+      const command = args[0] as { type?: unknown } | undefined;
+      if (!command || typeof command !== 'object' || Array.isArray(command) || !Object.hasOwn(command, 'type')) {
+        send(res, 400, 'Некорректное тело');
+        return true;
+      }
+      if (typeof command.type !== 'string' || !Object.hasOwn(COMMAND_KINDS, command.type)) {
+        send(res, 400, 'Некорректное тело');
+        return true;
+      }
+      commandType = command.type;
+      kind = COMMAND_KINDS[command.type as keyof typeof COMMAND_KINDS];
+    } else {
+      const call = coreMethod === 'runSnapshot' ? TRANSPORT_CALLS.runSnapshot : CORE_CALLS[coreMethod as keyof CoreApi];
+      kind = call.kind;
+    }
+    if ((kind === 'write') !== (requestId !== undefined)) {
+      send(res, 400, 'Некорректное тело');
+      return true;
+    }
+    const decision = coreMethod === 'dispatch' && /^gate\.(approve|reject|cancel|accept|answer|fix)$/.test(commandType ?? '');
+    if (decision && expectedWaitId === undefined) {
+      sendCoreError(res, 409, 'wait-conflict', 'Ожидание изменилось, обновите снимок');
+      return true;
+    }
+    if (!decision && expectedWaitId !== undefined) {
       send(res, 400, 'Некорректное тело');
       return true;
     }
     try {
-      const result = await host.callCore(coreMethod as keyof CoreApi, args);
-      sendValue(res, 200, { ok: true, result });
+      if (coreMethod === 'runSnapshot') {
+        const result = await host.readRunSnapshot(args[0] as string);
+        sendValue(res, 200, { ok: true, result });
+      } else {
+        const { status, reply } = await host.callCore(coreMethod as keyof CoreApi, args, { requestId, expectedWaitId });
+        sendValue(res, status, reply);
+      }
     } catch (error) {
-      if (error instanceof AccessError) sendCoreError(res, 403, error.code, error.message);
+      if (error instanceof HostRequestError) sendCoreError(res, error.status, error.code, error.message);
+      else if (error instanceof InvalidDecisionError) sendCoreError(res, 400, 'invalid', error.message);
+      else if (error instanceof AccessError) sendCoreError(res, 403, error.code, error.message);
       else if (error instanceof ShuttingDownError) sendCoreError(res, 503, 'shutting-down', error.message);
       else sendCoreError(res, 200, 'error', error instanceof Error ? error.message : String(error));
     }

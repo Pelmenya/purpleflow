@@ -1,5 +1,5 @@
 // Детали стадии справа от таймлайна: кто выполнял, попытки и результат стадии.
-import type { LineComment, ReviewItem, RunFile, StageId } from '@purpleflow/core';
+import type { CoreCommand, LineComment, ReviewItem, RunFile, StageId } from '@purpleflow/core';
 import { Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ChangeDocs } from '../../../../shared/ipc';
@@ -28,6 +28,9 @@ export function StageDrawer({
   onComments,
   picked,
   onPicked,
+  snapshotDocs,
+  decisionsDisabled,
+  decide,
 }: {
   run: RunFile;
   runId: string;
@@ -38,11 +41,14 @@ export function StageDrawer({
   onComments: (c: LineComment[]) => void;
   picked: ReviewItem[];
   onPicked: (items: ReviewItem[]) => void;
+  snapshotDocs?: ChangeDocs | null;
+  decisionsDisabled: boolean;
+  decide(command: CoreCommand): Promise<unknown>;
 }) {
   const { drawer, attempt, attemptIdx, tries, closing, close } = d;
   const stageDef = runStages(run).find((x) => x.id === drawer);
   const showPlan = drawer === 'plan' || drawer === 'gate1';
-  const docs = useChangeDocs(runId, showPlan, `${run.next}:${run.status}`);
+  const docs = useChangeDocs(runId, showPlan, `${run.next}:${run.status}`, snapshotDocs);
   if (!stageDef) return null;
 
   const testIdx = Math.min(run.tests.length - 1, attemptIdx < 0 ? run.tests.length - 1 : attemptIdx);
@@ -110,9 +116,12 @@ export function StageDrawer({
         {drawer === 'baseline' && <ReproView run={run} kind="baseline" />}
         {clarifyQuestions && (
           <ClarifyView
+            key={run.waitId ?? 'без-ожидания'}
             run={run}
             runId={runId}
             waiting={run.next === 'gate0' && (run.status === 'waiting' || run.status === 'stopped')}
+            decisionsDisabled={decisionsDisabled}
+            decide={decide}
             onDone={close}
           />
         )}
@@ -133,10 +142,10 @@ export function StageDrawer({
 }
 
 /** proposal, tasks и design изменения: перечитываются при смене стадии прогона и при старте каждой стадии. */
-function useChangeDocs(runId: string, enabled: boolean, stageKey: string): ChangeDocs | null {
+function useChangeDocs(runId: string, enabled: boolean, stageKey: string, snapshotDocs?: ChangeDocs | null): ChangeDocs | null {
   const [docs, setDocs] = useState<ChangeDocs | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || snapshotDocs !== undefined) return;
     const refresh = () =>
       void bridge.core
         .getChangeDocs(runId)
@@ -146,6 +155,6 @@ function useChangeDocs(runId: string, enabled: boolean, stageKey: string): Chang
     return onCoreEvent((e) => {
       if (e.type === 'stage.started' && e.runId === runId) refresh();
     });
-  }, [runId, enabled, stageKey]);
-  return docs;
+  }, [runId, enabled, stageKey, snapshotDocs]);
+  return snapshotDocs === undefined ? docs : snapshotDocs;
 }

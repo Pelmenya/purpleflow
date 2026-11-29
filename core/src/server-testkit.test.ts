@@ -10,9 +10,11 @@ import type { TestContext } from 'node:test';
 import { emptyUsage, type AgentResult } from './agents/common.js';
 import { loadLoginShellEnv, prependPath } from './env.js';
 import type { CoreSettings, GateId, RunFile } from './types.js';
+import type { CoreCommand } from './model/protocol.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { CoreOptions } from './runtime.js';
 import type { ServerConfig, ServerProject } from './server/config.js';
+import { CORE_CALLS, COMMAND_KINDS } from './server/call-registry.js';
 import { startHost, type Host } from './server/host.js';
 import { hashSecret } from './server/secret.js';
 import { RunStore } from './store.js';
@@ -23,7 +25,15 @@ const env = prependPath(loadLoginShellEnv(), path.join(ROOT, 'node_modules', '.b
 export const PUBLIC_ORIGIN = 'https://purpleflow.example';
 const SECRET = 'секрет владельца';
 
-export function configFor(dataDir: string, project: ServerProject, settings?: CoreSettings): ServerConfig {
+export function makeWebDir(t: TestContext): string {
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-web-'));
+  t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
+  fs.writeFileSync(path.join(webDir, 'login.html'), '<!doctype html><html><body>Вход веб-сборки</body></html>');
+  return webDir;
+}
+
+export function configFor(t: TestContext, dataDir: string, project: ServerProject, settings?: CoreSettings): ServerConfig {
   const secretFile = path.join(dataDir, 'secret');
   if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, hashSecret(SECRET), { mode: 0o600 });
   return {
@@ -33,6 +43,7 @@ export function configFor(dataDir: string, project: ServerProject, settings?: Co
     publicOrigin: PUBLIC_ORIGIN,
     port: 0,
     secretFile,
+    webDir: makeWebDir(t),
     settings: settings ?? {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -98,12 +109,88 @@ export class Browser {
   }
 }
 
-export function postDecision(browser: Browser, origin: string, runId: string, fields: Record<string, string>): Promise<Response> {
-  return browser.request(origin, `/legacy/runs/${runId}/decision`, {
+export type CoreReply<T = unknown> = { ok: true; result: T } | { ok: false; error: { code: string; message: string } };
+
+function isWriteCall(method: string, body: unknown): boolean {
+  if (method === 'dispatch') {
+    const args = Array.isArray(body) ? body : body && typeof body === 'object' ? (body as { args?: unknown }).args : undefined;
+    const type = Array.isArray(args) ? (args[0] as { type?: unknown } | undefined)?.type : undefined;
+    if (typeof type === 'string' && Object.hasOwn(COMMAND_KINDS, type)) {
+      return COMMAND_KINDS[type as keyof typeof COMMAND_KINDS] === 'write';
+    }
+    return true;
+  }
+  return Object.hasOwn(CORE_CALLS, method) && CORE_CALLS[method as keyof typeof CORE_CALLS].kind === 'write';
+}
+
+export function postCore(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  method: string,
+  body: unknown = [],
+  headers?: HeadersInit,
+): Promise<Response> {
+  let envelope = Array.isArray(body) ? { args: body } : body;
+  if (isWriteCall(method, body) && envelope && typeof envelope === 'object' && !Array.isArray(envelope)) {
+    if (!Object.hasOwn(envelope, 'requestId')) envelope = { ...envelope, requestId: crypto.randomUUID() };
+  }
+  return postCoreRaw(browser, origin, method, envelope, headers);
+}
+
+export async function postCoreRaw(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  method: string,
+  body: unknown = [],
+  headers?: HeadersInit,
+): Promise<Response> {
+  return browser.request(origin, `/api/core/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(fields),
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', Origin: PUBLIC_ORIGIN, ...headers },
+    body: await (await import('devalue')).stringify(body),
   });
+}
+
+export async function readCore<T>(response: Response): Promise<CoreReply<T>> {
+  return (await import('devalue')).parse(await response.text()) as CoreReply<T>;
+}
+
+export async function coreValue<T>(browser: Pick<Browser, 'request'>, origin: string, method: string, args: unknown[] = []): Promise<T> {
+  const response = await postCore(browser, origin, method, { args });
+  assert.equal(response.status, 200);
+  const reply = await readCore<T>(response);
+  if (!reply.ok) assert.fail(`Мост ${method}: ${reply.error.code}: ${reply.error.message}`);
+  return reply.result;
+}
+
+export function postDecision(
+  browser: Pick<Browser, 'request'>,
+  origin: string,
+  runId: string,
+  fields: Record<string, string>,
+): Promise<Response> {
+  const answers: { q: string; a: string }[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    const match = /^answers\[(\d+)]\[(q|a)]$/.exec(key);
+    if (!match) continue;
+    const index = Number(match[1]);
+    answers[index] ??= { q: '', a: '' };
+    answers[index][match[2] as 'q' | 'a'] = value;
+  }
+  let command: CoreCommand;
+  if (fields.action === 'answer' || fields.action === 'skip') {
+    command = { type: 'gate.answer', runId, answers: fields.action === 'answer' ? answers : [] };
+  } else if (fields.action === 'approve') {
+    command = { type: 'gate.approve', runId, comment: fields.comment };
+  } else if (fields.action === 'reject') {
+    command = { type: 'gate.reject', runId, comment: fields.comment ?? '' };
+  } else if (fields.action === 'cancel') {
+    command = { type: 'gate.cancel', runId };
+  } else {
+    throw new Error(`Неизвестное действие: ${fields.action}`);
+  }
+  assert.ok(fields.expectedWaitId);
+  return postCore(browser, origin, 'dispatch', { args: [command], expectedWaitId: fields.expectedWaitId });
 }
 
 export const hasOpenspec = (() => {
@@ -243,7 +330,7 @@ export function waitingRunFixture(dataDir: string, projectPath: string, partial:
   return run;
 }
 
-export function makeServerStand(opts: { testCommand?: string } = {}) {
+export function makeServerStand(t: TestContext, opts: { testCommand?: string } = {}) {
   const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-server-')));
   const root = path.join(sandbox, 'checkout');
   const dataDir = path.join(sandbox, 'data');
@@ -286,6 +373,7 @@ export function makeServerStand(opts: { testCommand?: string } = {}) {
       publicOrigin: PUBLIC_ORIGIN,
       port: 43_210,
       secretFile,
+      webDir: makeWebDir(t),
       settings: {
         toolPaths: { claude, openspec: path.join(ROOT, 'node_modules', '.bin', 'openspec') },
         agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },
@@ -304,6 +392,7 @@ export async function startTestHost(
     runners?: CoreOptions['runners'];
     settings?: CoreSettings;
     project?: Partial<ServerProject>;
+    projects?: ServerProject[];
     agentEnv?: NodeJS.ProcessEnv;
     onCore?: (core: Orchestrator) => void;
   } = {},
@@ -340,7 +429,7 @@ export async function startTestHost(
   const host = await startHost({
     dataDir,
     promptsDir: PROMPTS,
-    projects: [project],
+    projects: opts.projects ?? [project],
     settings,
     agentEnv: opts.agentEnv ?? env,
     runners: opts.runners,
@@ -362,10 +451,18 @@ export async function spawnService(stand: ReturnType<typeof makeServerStand>): P
   origin: string;
   stop: () => Promise<void>;
 }> {
+  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
+  const reservation = http.createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const address = reservation.address();
+  assert.ok(address && typeof address === 'object');
+  config.port = address.port;
+  await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
+  fs.writeFileSync(stand.configFile, JSON.stringify(config));
   const proc = spawn(process.execPath, [path.join(ROOT, 'core', 'dist', 'server', 'main.js'), '--config', stand.configFile], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
   const origin = `http://127.0.0.1:${config.port}`;
   let output = '';
   proc.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));

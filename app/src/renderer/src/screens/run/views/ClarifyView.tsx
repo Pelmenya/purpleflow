@@ -1,11 +1,25 @@
 // Уточнение до плана: вопросы планировщика и ответы человека.
-import type { RunFile } from '@purpleflow/core';
+import type { CoreCommand, RunFile } from '@purpleflow/core';
 import { useRef, useState } from 'react';
 import { Button, Input } from '../../../components/ui';
-import { bridge, cleanErr } from '../../../lib/api';
+import { cleanErr } from '../../../lib/api';
 
 /** Вопросы планировщика до плана: варианты ответа кнопками или свой текст. */
-export function ClarifyView({ run, runId, waiting, onDone }: { run: RunFile; runId: string; waiting: boolean; onDone: () => void }) {
+export function ClarifyView({
+  run,
+  runId,
+  waiting,
+  decisionsDisabled,
+  decide,
+  onDone,
+}: {
+  run: RunFile;
+  runId: string;
+  waiting: boolean;
+  decisionsDisabled: boolean;
+  decide(command: CoreCommand): Promise<unknown>;
+  onDone: () => void;
+}) {
   const qs = run.clarify?.questions ?? [];
   const given = run.clarify?.answers ?? [];
   const [answers, setAnswers] = useState<string[]>(() => qs.map((q) => given.find((a) => a.q === q.q)?.a ?? ''));
@@ -14,12 +28,12 @@ export function ClarifyView({ run, runId, waiting, onDone }: { run: RunFile; run
   const [error, setError] = useState<string | null>(null);
   const filled = answers.filter((a) => a.trim()).length;
   const send = async () => {
-    if (!waiting || !filled || sending.current) return;
+    if (!waiting || decisionsDisabled || !filled || sending.current) return;
     sending.current = true;
     setBusy(true);
     setError(null);
     try {
-      await bridge.core.dispatch({ type: 'gate.answer', runId, answers: qs.map((q, i) => ({ q: q.q, a: answers[i] ?? '' })) });
+      await decide({ type: 'gate.answer', runId, answers: qs.map((q, i) => ({ q: q.q, a: answers[i] ?? '' })) });
       onDone();
     } catch (e) {
       sending.current = false;
@@ -67,7 +81,7 @@ export function ClarifyView({ run, runId, waiting, onDone }: { run: RunFile; run
               disabled={!waiting}
               onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
               onKeyDown={(e) => {
-                if (e.key !== 'Enter' || (!e.metaKey && !e.ctrlKey) || !filled) return;
+                if (e.key !== 'Enter' || (!e.metaKey && !e.ctrlKey) || decisionsDisabled || !filled) return;
                 e.preventDefault();
                 if (!e.repeat) void send();
               }}
@@ -78,7 +92,7 @@ export function ClarifyView({ run, runId, waiting, onDone }: { run: RunFile; run
           <div className="clarify-actions">
             {error && <span className="actionbar-error">{error}</span>}
             <span className="muted">Пустые вопросы планировщик решит сам</span>
-            <Button tone="primary" busy={busy} disabled={!filled} onClick={() => void send()}>
+            <Button tone="primary" busy={busy} disabled={decisionsDisabled || !filled} onClick={() => void send()}>
               Ответить и продолжить
             </Button>
           </div>

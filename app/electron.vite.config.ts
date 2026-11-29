@@ -29,7 +29,13 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
   },
   renderer: {
-    resolve: { alias: { '@': resolve(__dirname, 'src/renderer/src'), '@purpleflow/route': resolve(__dirname, '../core/src/route.ts') } },
+    resolve: {
+      alias: {
+        '@': resolve(__dirname, 'src/renderer/src'),
+        '@purpleflow/route': resolve(__dirname, '../core/src/route.ts'),
+        '@purpleflow/server-transport': resolve(__dirname, '../core/src/server/call-registry.ts'),
+      },
+    },
     plugins: [react()],
     worker: { format: 'es' },
   },

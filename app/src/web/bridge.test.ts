@@ -104,14 +104,45 @@ test('веб-мост и WEB_BRIDGE_PLAN содержат одинаковые �
   );
 });
 
-test('core.getRun отправляет devalue и возвращает результат службы', async () => {
+test('webRun.readSnapshot повторяет изменившийся снимок и сдаётся после трёх попыток', async () => {
+  const conflict = () => devalueResponse({ ok: false, error: { code: 'snapshot-changed', message: 'Снимок изменился' } }, 409);
+  const snapshot = { run: { id: 'r1', waitId: 'w1' }, docs: null, diff: null };
+  const recovered = fixture(async () => conflict());
+  const responses = [conflict(), conflict(), devalueResponse({ ok: true, result: snapshot })];
+  const eventual = fixture(async () => responses.shift()!);
+
+  await assert.rejects(recovered.bridge.webRun!.readSnapshot('r1'), (error: unknown) => {
+    assert.equal((error as Error & { code?: string }).code, 'snapshot-changed');
+    return true;
+  });
+  assert.equal(recovered.requests.length, 3);
+  assert.deepEqual(await eventual.bridge.webRun!.readSnapshot('r1'), snapshot);
+  assert.equal(eventual.requests.length, 3);
+  assert.equal(eventual.requests[0].url, '/api/core/runSnapshot');
+  assert.equal(eventual.requests[0].init?.body, stringify({ args: ['r1'] }));
+});
+
+test('webRun.decide отправляет ожидаемую версию и идентификатор, оба пути отмечены серверными', async () => {
+  const { bridge, requests } = fixture(async () => devalueResponse({ ok: true, result: { runId: 'r1' } }));
+  const command = { type: 'gate.approve', runId: 'r1' } as const;
+  assert.deepEqual(await bridge.webRun!.decide(command, { expectedWaitId: 'w1' }), { runId: 'r1' });
+  assert.equal(requests[0].url, '/api/core/dispatch');
+  const body = parse(String(requests[0].init?.body)) as { args: unknown[]; expectedWaitId: string; requestId: string };
+  assert.deepEqual(body.args, [command]);
+  assert.equal(body.expectedWaitId, 'w1');
+  assert.match(body.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(WEB_BRIDGE_PLAN['webRun.readSnapshot'].kind, 'server');
+  assert.equal(WEB_BRIDGE_PLAN['webRun.decide'].kind, 'server');
+});
+
+test('core.getRun отправляет devalue-конверт без requestId и возвращает результат службы', async () => {
   const { bridge, requests } = fixture(async () => devalueResponse({ ok: true, result: { id: 'r1' } }));
   assert.deepEqual(await bridge.core.getRun('r1'), { id: 'r1' });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, '/api/core/getRun');
   assert.equal(requests[0].init?.method, 'POST');
   assert.equal(requests[0].init?.credentials, 'same-origin');
-  assert.equal(requests[0].init?.body, stringify(['r1']));
+  assert.equal(requests[0].init?.body, stringify({ args: ['r1'] }));
 });
 
 test('ошибка службы сохраняет сообщение и code, ответ без devalue сообщает статус', async () => {
@@ -134,13 +165,19 @@ test('ответ 401 ведёт на вход с возвратом на тек�
   assert.deepEqual(assigned, [`/login?returnTo=${encodeURIComponent('/runs/r1?tab=code')}`]);
 });
 
-test('core.sendChat сохраняет байты вложений в теле запроса', async () => {
+test('core.sendChat сохраняет байты вложений и создаёт requestId на каждое обращение', async () => {
   const { bridge, requests } = fixture(async () => devalueResponse({ ok: true, result: undefined }));
   const files = [{ name: 'a.png', data: new Uint8Array([1, 2]) }];
   await bridge.core.sendChat('c1', 't', files);
-  const args = parse(String(requests[0].init?.body)) as Parameters<typeof bridge.core.sendChat>;
-  assert.deepEqual(args, ['c1', 't', files]);
-  assert.deepEqual(args[2]?.[0].data, new Uint8Array([1, 2]));
+  await bridge.core.sendChat('c1', 't', files);
+  const bodies = requests.map(
+    ({ init }) => parse(String(init?.body)) as { args: Parameters<typeof bridge.core.sendChat>; requestId: string },
+  );
+  assert.deepEqual(bodies[0].args, ['c1', 't', files]);
+  assert.deepEqual(bodies[0].args[2]?.[0].data, new Uint8Array([1, 2]));
+  assert.match(bodies[0].requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.match(bodies[1].requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(bodies[0].requestId, bodies[1].requestId);
 });
 
 test('два подписчика делят один поток, reset перезагружает один раз, отписка прекращает доставку', () => {

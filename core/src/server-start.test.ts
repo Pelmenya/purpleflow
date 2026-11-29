@@ -13,9 +13,11 @@ import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
+  coreValue,
   fakeClaude,
   listen,
   makeRepo,
+  postCore,
   PUBLIC_ORIGIN,
   serverTestsSkip,
   startTestHost,
@@ -61,7 +63,7 @@ test('старт: задача из браузера продолжается п
     },
   });
   t.after(() => fixture.close());
-  const config = configFor(fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
+  const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
   const origin = await listen(
     t,
     createServerApp(config, fixture.host, {
@@ -85,8 +87,9 @@ test('старт: задача из браузера продолжается п
     assert.equal(entered.status, 303);
     assert.equal(entered.headers.get('location'), '/legacy/projects/p1');
 
-    const overview = await (await clientA.request(origin, '/legacy/')).text();
-    assert.match(overview, /href="\/legacy\/projects\/p1"/);
+    const overview = await clientA.request(origin, '/');
+    assert.equal(overview.status, 200);
+    assert.match(await overview.text(), /id="root"/);
     const form = await clientA.request(origin, '/legacy/projects/p1');
     assert.equal(form.status, 200);
     const submissionId = submissionIdOf(await form.text());
@@ -111,11 +114,9 @@ test('старт: задача из браузера продолжается п
     await untilGate(fixture.core, runId, 'gate1');
 
     await clientB.login(origin);
-    const page = await clientB.request(origin, `/legacy/runs/${runId}`);
-    assert.equal(page.status, 200);
-    const html = await page.text();
-    assert.match(html, new RegExp(runId));
-    assert.match(html, /gate1/);
+    const current = await coreValue<{ id: string; next: string } | null>(clientB, origin, 'getRun', [runId]);
+    assert.equal(current?.id, runId);
+    assert.equal(current?.next, 'gate1');
   } finally {
     plannerGate.open();
     redirectGate.open();
@@ -143,7 +144,7 @@ function watchStarts(core: Orchestrator): StartRunInput[] {
 }
 
 async function appFor(t: TestContext, fixture: Fixture, opts: Parameters<typeof createServerApp>[2] = {}) {
-  const config = configFor(fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
+  const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
   const origin = await listen(t, createServerApp(config, fixture.host, opts));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
@@ -415,8 +416,8 @@ test('старт: чужой прогон по id', { skip: serverTestsSkip, tim
   t.after(() => second.close());
   assert.equal(await second.host.readRun(runId), null);
   const { browser, origin } = await appFor(t, second);
-  const page = await browser.request(origin, `/legacy/runs/${runId}`);
-  assert.equal(page.status, 404);
+  const page = await postCore(browser, origin, 'getRun', { args: [runId] });
+  assert.equal(page.status, 403);
 });
 
 test('старт: сохранённый runId без прогона — unknown', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {

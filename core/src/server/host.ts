@@ -5,17 +5,19 @@ import path from 'node:path';
 import { ShuttingDownError } from '../kernel.js';
 import { gateMessage } from '../gates.js';
 import type { CoreApi } from '../model/api.js';
-import type { CoreEvent } from '../model/protocol.js';
+import type { CoreCommand, CoreEvent } from '../model/protocol.js';
 import type { Orchestrator } from '../orchestrator.js';
 import { killPid } from '../proc.js';
 import type { CoreOptions, Listener } from '../runtime.js';
 import { isGate } from '../stage-info.js';
 import { RunStore, writeAtomic } from '../store.js';
 import type { ChangeDocs, ChatFile, ChatSummary, CoreSettings, DiffFile, GateId, RunFile, RunStatus, StageId } from '../types.js';
-import { AccessError, admitCall, admitEvent, createAccessContext, filterResult, redactSecrets } from './access.js';
+import { AccessError, admitCall, admitEvent, admitScope, createAccessContext, filterResult, redactSecrets } from './access.js';
 import { attentionIntent, type AttentionIntent } from './attention.js';
+import { CallLedgerReadError, openCallLedger } from './call-ledger.js';
 import type { ServerProject } from './config.js';
-import type { ExpectedDecision } from './decisions.js';
+import { coreError, coreSuccess, type CoreResponse } from './core-reply.js';
+import { InvalidDecisionError, type ExpectedCommand, type ExpectedDecision } from './decisions.js';
 import { createServerCore, type ServerCore } from './guard.js';
 
 export interface StartHostOptions {
@@ -57,9 +59,20 @@ export type StopResult = { status: 'ok' } | { status: 'notFound' } | { status: '
 export type SendChatResult =
   { status: 'accepted' } | { status: 'conflict' } | { status: 'unknown' } | { status: 'notFound' } | { status: 'invalid'; message: string };
 
+export class HostRequestError extends Error {
+  constructor(
+    readonly status: 409,
+    readonly code: 'snapshot-changed' | 'wait-conflict' | 'stop-conflict',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HostRequestError';
+  }
+}
+
 export interface Host {
   readonly dataDir: string;
-  callCore(method: keyof CoreApi, args: unknown[]): Promise<unknown>;
+  callCore(method: keyof CoreApi, args: unknown[], meta?: { requestId?: string; expectedWaitId?: string }): Promise<CoreResponse>;
   onCoreEvent(fn: (event: CoreEvent) => void): () => void;
   snapshot(): Promise<HostSnapshot>;
   startTask(projectId: string, input: { task: string; submissionId: string }): Promise<StartTaskResult>;
@@ -68,6 +81,7 @@ export interface Host {
   readChat(chatId: string): Promise<{ chat: ChatFile; busy: boolean } | null>;
   sendChat(chatId: string, text: string, submissionId: string): Promise<SendChatResult>;
   readRun(id: string): Promise<RunFile | null>;
+  readRunSnapshot(id: string): Promise<{ run: RunFile; docs: ChangeDocs | null; diff: DiffFile[] | null }>;
   intents(): AttentionIntent[];
   onIntentChange(fn: (runId: string, intent: AttentionIntent | null) => void): () => void;
   readLog(id: string): Promise<string | null>;
@@ -138,6 +152,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       if (error.code === 'EADDRINUSE') throw new Error('Каталог данных уже обслуживается', { cause: error });
       throw error;
     });
+    const callLedger = openCallLedger(realDataDir);
 
     const ids = new Set<string>();
     const paths = new Set<string>();
@@ -344,27 +359,111 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
         notifyOperationsIdle = undefined;
       }
     };
+    const callInFlight = new Map<string, { fingerprint: string; promise: Promise<CoreResponse> }>();
+    const outcomeUnknown = (): CoreResponse => coreError(409, 'outcome-unknown', 'Исход неизвестен');
+    const responseFromError = (error: unknown): CoreResponse => {
+      if (error instanceof ShuttingDownError) throw error;
+      if (error instanceof HostRequestError) return coreError(error.status, error.code, error.message);
+      if (error instanceof InvalidDecisionError) return coreError(400, 'invalid', error.message);
+      if (error instanceof AccessError) return coreError(403, error.code, error.message);
+      const message = error instanceof Error ? error.message : String(error);
+      return coreError(200, 'error', redactSecrets(message, secrets));
+    };
+    const invokeCore = async (method: keyof CoreApi, args: unknown[], expectedWaitId: string | undefined): Promise<unknown> => {
+      if (method === 'dispatch') {
+        const command = args[0] as CoreCommand;
+        if (/^gate\.(approve|reject|cancel|accept|answer|fix)$/.test(command.type)) {
+          const gateCommand = command as ExpectedCommand;
+          if (!expectedWaitId) throw new HostRequestError(409, 'wait-conflict', 'Не указана версия ожидания');
+          const result = await runningCore.decideExpected(gateCommand.runId, expectedWaitId, gateCommand);
+          if (!result.ok) throw new HostRequestError(409, 'wait-conflict', 'Ожидание изменилось, обновите снимок');
+          return redactSecrets({ runId: gateCommand.runId }, secrets);
+        }
+        if (command.type === 'run.stop') {
+          const result = await runningCore.stopActive(command.runId);
+          if (!result.ok) throw new HostRequestError(409, 'stop-conflict', 'Прогон уже изменил состояние');
+          return redactSecrets({ runId: command.runId }, secrets);
+        }
+      }
+      const target: unknown = Reflect.get(runningCore, method);
+      if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
+      const result = await Reflect.apply(target, runningCore, args);
+      return redactSecrets(filterResult(access, method, result), secrets);
+    };
+    const performCall = async (
+      method: keyof CoreApi,
+      args: unknown[],
+      expectedWaitId: string | undefined,
+      requestId: string | undefined,
+      fingerprint: string | undefined,
+    ): Promise<CoreResponse> => {
+      if (!requestId || !fingerprint) {
+        try {
+          admitCall(access, method, args);
+          return coreSuccess(await invokeCore(method, args, expectedWaitId));
+        } catch (error) {
+          return responseFromError(error);
+        }
+      }
+
+      try {
+        let stored;
+        try {
+          stored = await callLedger.read(requestId);
+        } catch (error) {
+          if (error instanceof CallLedgerReadError) return outcomeUnknown();
+          throw error;
+        }
+        if (stored) {
+          if (stored.fingerprint !== fingerprint) return coreError(409, 'request-conflict', 'Идентификатор запроса уже использован');
+          admitScope(access, stored.scope);
+          return stored.state === 'done' ? { status: stored.status, reply: stored.reply } : outcomeUnknown();
+        }
+
+        const scope = admitCall(access, method, args);
+        await callLedger.writePending(requestId, { fingerprint, scope });
+        let response: CoreResponse;
+        try {
+          response = coreSuccess(await invokeCore(method, args, expectedWaitId));
+        } catch (error) {
+          response = responseFromError(error);
+        }
+        if (hostClosing) return response;
+        try {
+          await callLedger.writeDone(requestId, { fingerprint, scope, ...response });
+        } catch {
+          return outcomeUnknown();
+        }
+        return response;
+      } catch (error) {
+        return responseFromError(error);
+      }
+    };
     let closing: Promise<void> | undefined;
     return {
       dataDir: realDataDir,
-      callCore(method, args) {
+      callCore(method, args, meta) {
         if (hostClosing) throw new ShuttingDownError();
+        const requestId = meta?.requestId;
+        const expectedWaitId = meta?.expectedWaitId;
+        if (!requestId) {
+          operationStarted();
+          return performCall(method, args, expectedWaitId, undefined, undefined).finally(operationFinished);
+        }
+        const fingerprint = callLedger.fingerprint(method, args, expectedWaitId);
+        const existing = callInFlight.get(requestId);
+        if (existing) {
+          return existing.fingerprint === fingerprint
+            ? existing.promise
+            : Promise.resolve(coreError(409, 'request-conflict', 'Идентификатор запроса уже использован'));
+        }
         operationStarted();
-        return (async () => {
-          try {
-            admitCall(access, method, args);
-            const target: unknown = Reflect.get(runningCore, method);
-            if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
-            const result = await Reflect.apply(target, runningCore, args);
-            return redactSecrets(filterResult(access, method, result), secrets);
-          } catch (error) {
-            if (error instanceof ShuttingDownError || error instanceof AccessError) throw error;
-            const message = error instanceof Error ? error.message : String(error);
-            throw new Error(redactSecrets(message, secrets), { cause: error });
-          } finally {
-            operationFinished();
-          }
-        })();
+        const promise = performCall(method, args, expectedWaitId, requestId, fingerprint).finally(() => {
+          if (callInFlight.get(requestId)?.promise === promise) callInFlight.delete(requestId);
+          operationFinished();
+        });
+        callInFlight.set(requestId, { fingerprint, promise });
+        return promise;
       },
       onCoreEvent(fn) {
         return runningCore.on((event) => {
@@ -513,6 +612,44 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
         if (!(await readRun(id))) return null;
         return runningCore.getLog(id);
       },
+      readRunSnapshot(id) {
+        if (hostClosing) throw new ShuttingDownError();
+        operationStarted();
+        return (async () => {
+          try {
+            admitCall(access, 'getRun', [id]);
+            const first = readAllowedRun(id);
+            if (!first) throw new AccessError('forbidden');
+            let docs: ChangeDocs | null = null;
+            let diff: DiffFile[] | null = null;
+            const waiting = first.status === 'waiting' || first.status === 'stopped';
+            try {
+              if (waiting && first.next === 'gate1') docs = await runningCore.getChangeDocs(id);
+              else if (waiting && first.next === 'gate2') diff = await runningCore.getDiff(id);
+            } catch (error) {
+              if (error instanceof ShuttingDownError) throw error;
+              if (!readAllowedRun(id)) throw new AccessError('forbidden');
+              const message = error instanceof Error ? error.message : String(error);
+              throw new Error(redactSecrets(message, secrets), { cause: error });
+            }
+            const current = readAllowedRun(id);
+            if (!current) throw new AccessError('forbidden');
+            const same =
+              current.id === first.id &&
+              current.status === first.status &&
+              current.next === first.next &&
+              current.waitId === first.waitId &&
+              current.waitDecided === first.waitDecided &&
+              current.implAttemptsUsed === first.implAttemptsUsed &&
+              current.gates.length === first.gates.length;
+            const planReady = !docs || Boolean(docs.proposal.trim() || docs.tasks.trim());
+            if (!same || !planReady) throw new HostRequestError(409, 'snapshot-changed', 'Прогон изменился во время чтения снимка');
+            return redactSecrets({ run: current, docs, diff }, secrets);
+          } finally {
+            operationFinished();
+          }
+        })();
+      },
       async readChangeDocs(id) {
         const first = await readRun(id);
         if (!first) return null;
@@ -557,36 +694,25 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       async decide(runId, command) {
         let snapshot = await readRun(runId);
         if (!snapshot) return { status: 'notFound' };
-        if (
-          !isGate(snapshot.next) ||
-          (snapshot.status !== 'waiting' && snapshot.status !== 'stopped') ||
-          snapshot.waitId !== command.expectedWaitId ||
-          snapshot.waitDecided
-        ) {
-          return { status: 'conflict', snapshot };
+        let expected: ExpectedCommand;
+        if (command.action === 'answer' || command.action === 'skip') {
+          expected = { type: 'gate.answer', runId, answers: command.action === 'answer' ? command.answers : [] };
+        } else if (command.action === 'approve') {
+          expected = { type: 'gate.approve', runId, comment: command.comment };
+        } else if (command.action === 'reject') {
+          expected = { type: 'gate.reject', runId, comment: command.comment };
+        } else if (command.action === 'cancel') {
+          expected = { type: 'gate.cancel', runId };
+        } else {
+          return { status: 'invalid', message: 'Действие недопустимо для текущего ожидания' };
         }
-
-        const actionAllowed =
-          snapshot.next === 'gate0'
-            ? command.action === 'answer' || command.action === 'skip'
-            : snapshot.next === 'gate1'
-              ? command.action === 'approve' || command.action === 'reject' || command.action === 'cancel'
-              : snapshot.next === 'gate2'
-                ? snapshot.mode === 'review'
-                  ? command.action === 'approve' || command.action === 'cancel'
-                  : command.action === 'approve' || command.action === 'reject'
-                : snapshot.next === 'limit'
-                  ? command.action === 'approve' || command.action === 'cancel'
-                  : false;
-        if (!actionAllowed) return { status: 'invalid', message: 'Действие недопустимо для текущего ожидания' };
-        if (command.action === 'answer' && (!command.answers.length || command.answers.some(({ q, a }) => !q.trim() || !a.trim()))) {
-          return { status: 'invalid', message: 'Ответьте на каждый вопрос' };
+        let result: { ok: true } | { ok: false; conflict: true };
+        try {
+          result = await runningCore.decideExpected(runId, command.expectedWaitId, expected);
+        } catch (error) {
+          if (error instanceof InvalidDecisionError) return { status: 'invalid', message: error.message };
+          throw error;
         }
-        if (command.action === 'reject' && !command.comment.trim()) {
-          return { status: 'invalid', message: 'Добавьте комментарий к возврату' };
-        }
-
-        const result = await runningCore.decideExpected(runId, command.expectedWaitId, command);
         snapshot = await readRun(runId);
         if (!snapshot) return { status: 'notFound' };
         return { status: result.ok ? 'ok' : 'conflict', snapshot };

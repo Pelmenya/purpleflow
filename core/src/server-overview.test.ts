@@ -10,11 +10,12 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { emptyUsage } from './agents/common.js';
 import type { ServerConfig } from './server/config.js';
-import { startHost, type Host, type HostSnapshot, type StartHostOptions } from './server/host.js';
+import { startHost, type Host, type StartHostOptions } from './server/host.js';
 import { createServerApp, startService } from './server/main.js';
 import { hashSecret } from './server/secret.js';
+import { coreValue, makeWebDir, postCore, readCore } from './server-testkit.test.js';
 import { RunStore } from './store.js';
-import type { RunFile } from './types.js';
+import type { ProjectListItem, RunFile, RunSummary } from './types.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
 const linux = { skip: process.platform !== 'linux', timeout: 30_000 };
@@ -56,7 +57,7 @@ function saveRun(store: RunStore, projectPath: string, over: Partial<RunFile> = 
   return run;
 }
 
-function configFor(root: string, project: string, port = 0): ServerConfig {
+function configFor(t: TestContext, root: string, project: string, port = 0): ServerConfig {
   const secretFile = path.join(root, 'secret');
   if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, hashSecret(SECRET), { mode: 0o600 });
   return {
@@ -66,6 +67,7 @@ function configFor(root: string, project: string, port = 0): ServerConfig {
     publicOrigin: PUBLIC_ORIGIN,
     port,
     secretFile,
+    webDir: makeWebDir(t),
     settings: {
       toolPaths: {},
       enabledAgents: ['claude'],
@@ -125,7 +127,7 @@ async function overviewFixture(t: TestContext) {
   const other = path.join(root, 'other');
   fs.mkdirSync(project);
   fs.mkdirSync(other);
-  const config = configFor(root, project);
+  const config = configFor(t, root, project);
   const store = new RunStore(config.dataDir);
   const run = saveRun(store, project);
   const foreign = saveRun(store, other, { title: 'Чужой прогон' });
@@ -154,22 +156,18 @@ test('обзор: две сессии видят одинаковую непус
   );
   assert.equal((await second.login(origin)).status, 303);
 
-  const firstResponse = await first.request(origin, '/api/overview');
-  const secondResponse = await second.request(origin, '/api/overview');
-  const firstSnapshot = (await firstResponse.json()) as HostSnapshot;
-  const secondSnapshot = (await secondResponse.json()) as HostSnapshot;
-  assert.equal(firstResponse.status, 200);
-  assert.deepEqual(firstSnapshot, secondSnapshot);
-  assert.equal(firstSnapshot.projects.length, 1);
+  const firstProjects = await coreValue<ProjectListItem[]>(first, origin, 'listProjects');
+  const secondProjects = await coreValue<ProjectListItem[]>(second, origin, 'listProjects');
+  const firstRuns = await coreValue<RunSummary[]>(first, origin, 'listRuns');
+  const secondRuns = await coreValue<RunSummary[]>(second, origin, 'listRuns');
+  assert.deepEqual(firstProjects, secondProjects);
+  assert.deepEqual(firstRuns, secondRuns);
+  assert.equal(firstProjects.length, 1);
   assert.deepEqual(
-    firstSnapshot.runs.map((item) => item.id),
+    firstRuns.map((item) => item.id),
     [run.id],
   );
-
-  const firstHtml = await (await first.request(origin, '/legacy/')).text();
-  const secondHtml = await (await second.request(origin, '/legacy/')).text();
-  assert.equal(firstHtml, secondHtml);
-  assert.match(firstHtml, /Записанный прогон/);
+  assert.equal((await coreValue<RunFile | null>(first, origin, 'getRun', [run.id]))?.title, 'Записанный прогон');
 });
 
 test('обзор: без входа ни HTML, ни API не раскрывают название проекта', linux, async (t) => {
@@ -178,7 +176,7 @@ test('обзор: без входа ни HTML, ни API не раскрываю�
   assert.equal(page.status, 303);
   assert.doesNotMatch(await page.text(), new RegExp(path.basename(project)));
 
-  const api = await fetch(`${origin}/api/overview`);
+  const api = await fetch(`${origin}/api/core/listRuns`, { method: 'POST', body: '[]' });
   assert.equal(api.status, 401);
   assert.doesNotMatch(await api.text(), new RegExp(path.basename(project)));
 });
@@ -197,14 +195,15 @@ test('обзор: прямая ссылка ведёт ко входу и воз
   assert.equal(entered.status, 303);
   assert.equal(entered.headers.get('location'), route);
 
-  const page = await jar.request(origin, `/legacy${route}`);
+  const page = await jar.request(origin, route);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Записанный прогон/);
+  assert.match(await page.text(), /id="root"/);
+  assert.equal((await coreValue<RunFile | null>(jar, origin, 'getRun', [run.id]))?.title, 'Записанный прогон');
 });
 
 test('обзор: название прогона с <script> выводится текстом', linux, async (t) => {
   const root = tempRoot(t);
-  const config = configFor(root, path.join(root, 'project'));
+  const config = configFor(t, root, path.join(root, 'project'));
   const host: Host = {
     dataDir: config.dataDir,
     async callCore() {
@@ -248,6 +247,9 @@ test('обзор: название прогона с <script> выводится
     async readRun() {
       return null;
     },
+    async readRunSnapshot() {
+      throw new Error('не реализовано');
+    },
     intents() {
       return [];
     },
@@ -287,6 +289,11 @@ test('обзор: название прогона с <script> выводится
 test('обзор: неизвестный путь 404, неподдерживаемый метод 405, ядро не вызвано', linux, async (t) => {
   const { host, origin, run } = await overviewFixture(t);
   let coreCalls = 0;
+  const callCore = host.callCore.bind(host);
+  host.callCore = async (method, args, meta) => {
+    coreCalls++;
+    return callCore(method, args, meta);
+  };
   const snapshot = host.snapshot.bind(host);
   host.snapshot = async () => {
     coreCalls++;
@@ -302,8 +309,8 @@ test('обзор: неизвестный путь 404, неподдержива�
   }
   const wrongMethods = [
     { route: '/', allow: 'GET' },
-    { route: '/api/overview', allow: 'GET' },
-    { route: `/legacy/runs/${run.id}`, allow: 'GET' },
+    { route: '/api/core/listRuns', allow: 'POST' },
+    { route: `/runs/${run.id}`, allow: 'GET' },
     { route: '/login', allow: 'GET, POST' },
     { route: '/logout', allow: 'POST' },
   ];
@@ -315,16 +322,19 @@ test('обзор: неизвестный путь 404, неподдержива�
   assert.equal(coreCalls, 0);
 });
 
-test('обзор: чужой id прогона — 404', linux, async (t) => {
+test('обзор: чужой и неизвестный id прогона — 403', linux, async (t) => {
   const { foreign, origin } = await overviewFixture(t);
   const jar = new CookieJar();
   await jar.login(origin);
 
-  const foreignPage = await jar.request(origin, `/legacy/runs/${foreign.id}`);
-  assert.equal(foreignPage.status, 404);
-  assert.doesNotMatch(await foreignPage.text(), /Чужой прогон/);
-  const unknown = await jar.request(origin, `/legacy/runs/${crypto.randomUUID()}`);
-  assert.equal(unknown.status, 404);
+  for (const method of ['getRun', 'runSnapshot']) {
+    const response = await postCore(jar, origin, method, { args: [foreign.id] });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await readCore(response), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+    assert.doesNotMatch(JSON.stringify(await coreValue<RunSummary[]>(jar, origin, 'listRuns')), /Чужой прогон/);
+  }
+  const unknown = await postCore(jar, origin, 'getRun', { args: [crypto.randomUUID()] });
+  assert.equal(unknown.status, 403);
 });
 
 test(
@@ -419,6 +429,9 @@ function stubHost(overrides: Partial<Host> = {}): Host {
     async readRun() {
       return null;
     },
+    async readRunSnapshot() {
+      throw new Error('не реализовано');
+    },
     intents() {
       return [];
     },
@@ -469,7 +482,7 @@ test('служба: небезопасный секрет — отказ без 
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   fs.chmodSync(config.secretFile, 0o644);
   let hostCalls = 0;
 
@@ -490,7 +503,7 @@ test('служба: слушает только IPv4 loopback', linux, async (t)
   const root = tempRoot(t);
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
-  const config = configFor(root, project, await freePort());
+  const config = configFor(t, root, project, await freePort());
   const listen = http.Server.prototype.listen;
   let boundHost = '';
   t.mock.method(http.Server.prototype, 'listen', function (this: http.Server, port: number, hostname: string) {
@@ -508,7 +521,7 @@ test('служба: хост получает agentEnv из buildAgentEnv', linu
   const root = tempRoot(t);
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
-  const config = configFor(root, project, await freePort());
+  const config = configFor(t, root, project, await freePort());
   const marker = 'PF_SERVICE_TEST_MARKER';
   const previous = process.env[marker];
   process.env[marker] = 'секрет службы';
@@ -536,7 +549,7 @@ test('служба: stop во время запуска хоста', linux, asyn
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
   let closeCalls = 0;
@@ -578,7 +591,7 @@ test('служба: зависший POST не задерживает stop', lin
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   const service = await startService(config, { startHost: async () => stubHost() });
   t.after(() => service.stop());
   await service.ready;
@@ -596,7 +609,7 @@ test('служба: отказ host.close() всё равно закрывает
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   const port = await freePort();
-  const config = configFor(root, project, port);
+  const config = configFor(t, root, project, port);
   const failure = new Error('Отказ закрытия хоста');
   const service = await startService(config, {
     startHost: async () =>
@@ -658,8 +671,8 @@ function spawnService(t: TestContext, configFile: string, nodeArgs: string[] = [
   return { child, exited, stderr: () => stderr };
 }
 
-function processConfig(root: string, project: string, port: number, toolPaths: ServerConfig['settings']['toolPaths'] = {}) {
-  const config = configFor(root, project, port);
+function processConfig(t: TestContext, root: string, project: string, port: number, toolPaths: ServerConfig['settings']['toolPaths'] = {}) {
+  const config = configFor(t, root, project, port);
   config.settings.toolPaths = toolPaths;
   config.settings.userConfig = false;
   const file = path.join(root, `config-${port}.json`);
@@ -747,15 +760,15 @@ test('служба: второй запуск на том же порту и н�
   const port = await freePort();
   const otherPort = await freePort();
   const tools = processTools(root);
-  const first = spawnService(t, processConfig(root, project, port, tools).file);
+  const first = spawnService(t, processConfig(t, root, project, port, tools).file);
   await waitForStatus(first, port, 200);
 
-  const samePort = spawnService(t, processConfig(root, project, port, tools).file);
+  const samePort = spawnService(t, processConfig(t, root, project, port, tools).file);
   const portResult = await withinProcessTimeout(samePort.exited);
   assert.equal(portResult.code, 1, samePort.stderr());
   assertSingleDiagnostic(samePort, 'EADDRINUSE');
 
-  const sameData = spawnService(t, processConfig(root, project, otherPort, tools).file);
+  const sameData = spawnService(t, processConfig(t, root, project, otherPort, tools).file);
   const dataResult = await withinProcessTimeout(sameData.exited);
   assert.equal(dataResult.code, 1, sameData.stderr());
   assertSingleDiagnostic(sameData, 'Каталог данных уже обслуживается');
@@ -772,7 +785,7 @@ test('служба: SIGTERM завершает агента, очередь не
   const head = initProject(project);
   const port = await freePort();
   const pidFile = path.join(root, 'agent-pids');
-  const { config, file } = processConfig(root, project, port, processTools(root, pidFile));
+  const { config, file } = processConfig(t, root, project, port, processTools(root, pidFile));
   const store = new RunStore(config.dataDir);
   const active = saveRun(store, project, {
     title: 'Активный A',
@@ -821,7 +834,7 @@ test('служба: отказ startHost и SIGTERM — код 1', processLinux,
   const ownerPort = await freePort();
   const failingPort = await freePort();
   const tools = processTools(root);
-  const owner = spawnService(t, processConfig(root, project, ownerPort, tools).file);
+  const owner = spawnService(t, processConfig(t, root, project, ownerPort, tools).file);
   await waitForStatus(owner, ownerPort, 200);
 
   const delayHost = path.join(root, 'delay-host.mjs');
@@ -838,7 +851,7 @@ net.Server.prototype.listen = function (...args) {
 };
 `,
   );
-  const failing = spawnService(t, processConfig(root, project, failingPort, tools).file, ['--import', delayHost]);
+  const failing = spawnService(t, processConfig(t, root, project, failingPort, tools).file, ['--import', delayHost]);
   await waitForStatus(failing, failingPort, 503);
   await stopProcess(failing, 1);
   assertSingleDiagnostic(failing, 'Каталог данных уже обслуживается');

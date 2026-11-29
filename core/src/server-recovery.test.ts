@@ -10,10 +10,12 @@ import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
+  coreValue,
   fakeClaude,
   listen,
   makeRepo,
   makeServerStand,
+  postCore,
   postDecision,
   serverTestsSkip,
   spawnService,
@@ -39,10 +41,6 @@ async function until<T>(read: () => T | Promise<T>, done: (value: T) => boolean,
   }
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-}
-
 async function startTask(browser: Browser, origin: string, task: string): Promise<string> {
   const project = await browser.request(origin, '/legacy/projects/p1');
   const submissionId = /name="submissionId" value="([0-9a-f-]+)"/.exec(await project.text())?.[1];
@@ -65,8 +63,8 @@ function stoppedRun(store: RunStore, runId: string): Promise<RunFile> {
   );
 }
 
-test('журнал и остановка: вход с возвратом, 404 для чужого прогона, причина ошибки после перезагрузки', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+test('журнал и остановка: вход с возвратом, 403 для чужого прогона, причина ошибки после перезагрузки', recoveryTest, async (t) => {
+  const stand = makeServerStand(t);
   const store = new RunStore(stand.dataDir);
   const foreign = waitingRunFixture(stand.dataDir, makeRepo(), {
     next: 'gate1',
@@ -79,9 +77,10 @@ test('журнал и остановка: вход с возвратом, 404 д
   t.after(service.stop);
 
   const anonymous = new Browser();
-  const anonymousLog = await anonymous.request(service.origin, `/legacy/runs/${foreign.id}/log`);
+  const foreignRoute = `/runs/${foreign.id}/log`;
+  const anonymousLog = await anonymous.request(service.origin, foreignRoute);
   assert.equal(anonymousLog.status, 303);
-  assert.equal(anonymousLog.headers.get('location'), `/login?returnTo=${encodeURIComponent(`/legacy/runs/${foreign.id}/log`)}`);
+  assert.equal(anonymousLog.headers.get('location'), `/login?returnTo=${encodeURIComponent(foreignRoute)}`);
 
   const client = new Browser();
   assert.equal((await client.login(service.origin)).status, 303);
@@ -90,29 +89,31 @@ test('журнал и остановка: вход с возвратом, 404 д
     () => store.load(runId),
     (run): run is RunFile => run?.status === 'waiting' && run.next === 'gate1',
   );
-  assert.equal((await postDecision(client, service.origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' })).status, 303);
+  assert.equal((await postDecision(client, service.origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' })).status, 200);
   const failed = await stoppedRun(store, runId);
   assert.ok(failed.message);
 
-  const anonymousStop = await anonymous.request(service.origin, `/legacy/runs/${runId}/stop`, { method: 'POST' });
-  assert.equal(anonymousStop.status, 303);
+  const anonymousStop = await postCore(anonymous, service.origin, 'dispatch', [{ type: 'run.stop', runId }]);
+  assert.equal(anonymousStop.status, 401);
   assert.deepEqual(store.load(runId), failed);
 
   const secondClient = new Browser();
-  const loggedIn = await secondClient.login(service.origin, `/legacy/runs/${runId}/log`);
+  const route = `/runs/${runId}/log`;
+  const loggedIn = await secondClient.login(service.origin, route);
   assert.equal(loggedIn.status, 303);
-  assert.equal(loggedIn.headers.get('location'), `/legacy/runs/${runId}/log`);
-  const page = await secondClient.request(service.origin, `/legacy/runs/${runId}`);
+  assert.equal(loggedIn.headers.get('location'), route);
+  const page = await secondClient.request(service.origin, route);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), new RegExp(escapeHtml(failed.message).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  const log = await secondClient.request(service.origin, `/legacy/runs/${runId}/log`);
-  assert.equal(log.status, 200);
-  assert.match(await log.text(), new RegExp(escapeHtml(failed.message).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(await page.text(), /id="root"/);
+  const current = await coreValue<RunFile | null>(secondClient, service.origin, 'getRun', [runId]);
+  assert.equal(current?.message, failed.message);
+  const log = await coreValue<string>(secondClient, service.origin, 'getLog', [runId]);
+  assert.ok(log.includes(failed.message!));
 
-  const foreignLog = await secondClient.request(service.origin, `/legacy/runs/${foreign.id}/log`);
-  assert.equal(foreignLog.status, 404);
-  const foreignStop = await secondClient.request(service.origin, `/legacy/runs/${foreign.id}/stop`, { method: 'POST' });
-  assert.equal(foreignStop.status, 404);
+  const foreignLog = await postCore(secondClient, service.origin, 'getLog', { args: [foreign.id] });
+  assert.equal(foreignLog.status, 403);
+  const foreignStop = await postCore(secondClient, service.origin, 'dispatch', [{ type: 'run.stop', runId: foreign.id }]);
+  assert.equal(foreignStop.status, 403);
   assert.equal(JSON.stringify(store.load(foreign.id)), foreignBefore);
   assert.equal(store.readLog(foreign.id), 'Чужой журнал не менять\n');
   assert.equal(fs.existsSync(store.logFile(runId)), true);
@@ -122,7 +123,7 @@ async function hostFixture(
   t: TestContext,
   opts: { stand?: ReturnType<typeof makeServerStand>; settings?: CoreSettings; fake?: ReturnType<typeof fakeClaude> } = {},
 ) {
-  const stand = opts.stand ?? makeServerStand();
+  const stand = opts.stand ?? makeServerStand(t);
   const settings = opts.settings ?? loadServerConfig(stand.configFile).settings;
   const fixture = await startTestHost({
     dataDir: stand.dataDir,
@@ -131,7 +132,7 @@ async function hostFixture(
     runners: opts.fake ? { claude: opts.fake.fn as never } : undefined,
   });
   t.after(fixture.close);
-  const origin = await listen(t, createServerApp(configFor(stand.dataDir, stand.project, settings), fixture.host));
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host));
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, stand, settings, origin, browser };
@@ -168,7 +169,7 @@ function runningFixture(dataDir: string, projectPath: string): RunFile {
 }
 
 function stopFromBrowser(browser: Browser, origin: string, runId: string, headers?: HeadersInit): Promise<Response> {
-  return browser.request(origin, `/legacy/runs/${runId}/stop`, { method: 'POST', headers });
+  return postCore(browser, origin, 'dispatch', [{ type: 'run.stop', runId }], headers);
 }
 
 test('остановка сериализована с решениями', recoveryTest, async (t) => {
@@ -180,9 +181,16 @@ test('остановка сериализована с решениями', reco
     stopFromBrowser(fixture.browser, fixture.origin, cancelledId),
     postDecision(fixture.browser, fixture.origin, cancelledId, { expectedWaitId: cancelledGate.waitId!, action: 'cancel' }),
   ]);
-  assert.equal(cancelStop.status, 409);
-  assert.equal(cancel.status, 303);
-  assert.equal(fixture.core.kernel.mustLoad(cancelledId).status, 'cancelled');
+  const cancelled = fixture.core.kernel.mustLoad(cancelledId);
+  if (cancelStop.status === 409) {
+    assert.equal(cancel.status, 200);
+    assert.equal(cancelled.status, 'cancelled');
+  } else {
+    assert.equal(cancelStop.status, 200);
+    assert.equal(cancel.status, 409);
+    assert.equal(cancelled.status, 'stopped');
+    assert.equal(cancelled.stop?.reason, 'user_stop');
+  }
 
   const approvedId = await startTask(fixture.browser, fixture.origin, 'Утверждение и остановка на gate1');
   const approvedGate = await untilGate(fixture.core, approvedId, 'gate1');
@@ -190,16 +198,25 @@ test('остановка сериализована с решениями', reco
     postDecision(fixture.browser, fixture.origin, approvedId, { expectedWaitId: approvedGate.waitId!, action: 'approve' }),
     stopFromBrowser(fixture.browser, fixture.origin, approvedId),
   ]);
-  assert.equal(approve.status, 303);
-  assert.ok([303, 409].includes(approveStop.status));
   const approved = fixture.core.kernel.mustLoad(approvedId);
-  assert.equal(approved.gates.filter((gate) => gate.gate === 'gate1').length, 1);
+  if (approve.status === 200) {
+    assert.ok([200, 409].includes(approveStop.status));
+    assert.equal(approved.gates.filter((gate) => gate.gate === 'gate1').length, 1);
+  } else {
+    assert.equal(approve.status, 409);
+    assert.equal(approveStop.status, 200);
+    assert.equal(approved.gates.length, 0);
+    assert.equal(approved.stop?.reason, 'user_stop');
+  }
   assert.notEqual(approved.status, 'cancelled');
 
   const waiting = waitingRunFixture(fixture.dataDir, fixture.project.path, { next: 'gate1', waitId: 'stop-waiting' });
   const waitingStop = await stopFromBrowser(fixture.browser, fixture.origin, waiting.id);
-  assert.equal(waitingStop.status, 409);
-  assert.match(await waitingStop.text(), /data-status="waiting"/);
+  assert.equal(waitingStop.status, 200);
+  const stopped = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [waiting.id]);
+  assert.equal(stopped?.status, 'stopped');
+  assert.equal(stopped?.stop?.reason, 'user_stop');
+  assert.notEqual(stopped?.waitId, waiting.waitId);
 });
 
 test('остановка: чужой Origin', recoveryTest, async (t) => {
@@ -230,7 +247,7 @@ function openspecGate(stand: ReturnType<typeof makeServerStand>): { settings: Co
 }
 
 async function stopDuringPreparation(t: TestContext, beforeInit: boolean): Promise<void> {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   const gated = openspecGate(stand);
   const fixture = await hostFixture(t, { stand, settings: gated.settings });
   const startedAt = Date.now();
@@ -248,12 +265,14 @@ async function stopDuringPreparation(t: TestContext, beforeInit: boolean): Promi
   const [started, stopped] = await Promise.all([starting, stopping]);
   assert.equal(started.status, 303);
   assert.equal(responseRunId(started), runId);
-  assert.equal(stopped.status, 303);
+  assert.equal(stopped.status, 200);
   assert.ok(Date.now() - startedAt < 10_000);
   const run = fixture.core.kernel.mustLoad(runId);
   assert.equal(run.status, 'stopped');
   assert.equal(run.message, USER_STOP_MESSAGE);
-  assert.equal((await fixture.browser.request(fixture.origin, `/legacy/runs/${runId}`)).status, 200);
+  const current = await coreValue<RunFile | null>(fixture.browser, fixture.origin, 'getRun', [runId]);
+  assert.equal(current?.status, 'stopped');
+  assert.equal(current?.stop?.reason, 'user_stop');
   assert.deepEqual(fixture.core.kernel.store.readPids(runId), []);
 }
 
@@ -344,7 +363,7 @@ test('остановка ожидающего в очереди подтверж
   const events: CoreEvent[] = [];
   fixture.core.kernel.on((event) => events.push(event));
   const run = waitingRunFixture(fixture.dataDir, fixture.project.path, { next: 'gate1', status: 'queued', waitId: undefined });
-  assert.equal((await stopFromBrowser(fixture.browser, fixture.origin, run.id)).status, 303);
+  assert.equal((await stopFromBrowser(fixture.browser, fixture.origin, run.id)).status, 200);
   assert.equal(fixture.core.kernel.mustLoad(run.id).message, UNQUEUED_MESSAGE);
   assert.ok(events.some((event) => event.type === 'run.finished' && event.runId === run.id && event.reason === 'unqueued'));
 });
@@ -359,7 +378,7 @@ async function reachImplement(service: Awaited<ReturnType<typeof spawnService>>,
     (run): run is RunFile => run?.status === 'waiting' && run.next === 'gate1',
   );
   fs.writeFileSync(stand.delayFile, '600000');
-  assert.equal((await postDecision(browser, service.origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' })).status, 303);
+  assert.equal((await postDecision(browser, service.origin, runId, { expectedWaitId: gate1.waitId!, action: 'approve' })).status, 200);
   const active = await until(
     () => ({ run: store.load(runId), pids: store.readPids(runId) }),
     (value) =>
@@ -390,7 +409,7 @@ async function recoveredGate2(stand: ReturnType<typeof makeServerStand>, runId: 
 }
 
 test('падение процесса на реализации: тот же прогон и рабочая копия, прерванная и новая попытки', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   let service = await spawnService(stand);
   t.after(() => service.stop());
   const { runId, before, pid } = await reachImplement(service, stand);
@@ -413,7 +432,7 @@ test('падение процесса на реализации: тот же п�
 });
 
 test('SIGTERM с активным прогоном завершает дочерний процесс', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+  const stand = makeServerStand(t);
   let service = await spawnService(stand);
   t.after(() => service.stop());
   const { runId, before, pid } = await reachImplement(service, stand);
@@ -429,23 +448,19 @@ test('SIGTERM с активным прогоном завершает дочер
   assert.ok(recovered.attempts.some((attempt) => attempt.stage === 'implement' && attempt.status === 'done'));
 });
 
-test('остановка кнопкой', recoveryTest, async (t) => {
-  const stand = makeServerStand();
+test('остановка через мост', recoveryTest, async (t) => {
+  const stand = makeServerStand(t);
   const service = await spawnService(stand);
   t.after(service.stop);
   const { runId } = await reachImplement(service, stand);
   const secondClient = new Browser();
   assert.equal((await secondClient.login(service.origin)).status, 303);
-  const page = await secondClient.request(service.origin, `/legacy/runs/${runId}`);
-  assert.equal(page.status, 200);
-  const action = /<form method="post" action="([^"]+)"><button type="submit">Остановить<\/button><\/form>/.exec(await page.text())?.[1];
-  assert.equal(action, `/legacy/runs/${runId}/stop`);
+  const before = await coreValue<RunFile | null>(secondClient, service.origin, 'getRun', [runId]);
+  assert.equal(before?.status, 'running');
 
-  const stopped = await secondClient.request(service.origin, action!, { method: 'POST' });
-  assert.equal(stopped.status, 303);
-  const after = await secondClient.request(service.origin, `/legacy/runs/${runId}`);
-  assert.equal(after.status, 200);
-  const html = await after.text();
-  assert.match(html, /data-status="stopped"/);
-  assert.match(html, /Остановлено пользователем/);
+  const stopped = await stopFromBrowser(secondClient, service.origin, runId);
+  assert.equal(stopped.status, 200);
+  const after = await coreValue<RunFile | null>(secondClient, service.origin, 'getRun', [runId]);
+  assert.equal(after?.status, 'stopped');
+  assert.equal(after?.stop?.reason, 'user_stop');
 });

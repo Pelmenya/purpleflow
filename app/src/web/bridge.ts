@@ -1,4 +1,5 @@
-import type { CoreApi, CoreEvent } from '@purpleflow/core';
+import type { CoreApi, CoreCommand, CoreEvent } from '@purpleflow/core';
+import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind } from '@purpleflow/server-transport';
 import { parse, stringify } from 'devalue';
 import { coreMethodNames, type AccountResult, type PublicSettings, type PurpleFlowBridge } from '../shared/ipc';
 
@@ -125,26 +126,40 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     return source;
   }
 
+  function callKind(method: keyof CoreApi | 'runSnapshot', args: unknown[]): CallKind {
+    if (method === 'runSnapshot') return TRANSPORT_CALLS.runSnapshot.kind;
+    if (method === 'dispatch') {
+      const type = (args[0] as CoreCommand | undefined)?.type;
+      return type && Object.hasOwn(COMMAND_KINDS, type) ? COMMAND_KINDS[type] : 'write';
+    }
+    return CORE_CALLS[method].kind;
+  }
+
+  async function callCore<T>(method: keyof CoreApi | 'runSnapshot', args: unknown[], expectedWaitId?: string): Promise<T> {
+    const kind = callKind(method, args);
+    const body = stringify({
+      args,
+      ...(expectedWaitId === undefined ? {} : { expectedWaitId }),
+      ...(kind === 'write' ? { requestId: crypto.randomUUID() } : {}),
+    });
+    const response = await request(`/api/core/${method}`, { method: 'POST', body });
+    let reply: CoreReply;
+    try {
+      reply = parse(await response.text()) as CoreReply;
+    } catch {
+      throw new ServiceError(response.status);
+    }
+    if (reply?.ok === true && 'result' in reply) return reply.result as T;
+    if (reply?.ok === false && typeof reply.error?.message === 'string') {
+      const error = new Error(reply.error.message) as Error & { code?: string };
+      error.code = reply.error.code;
+      throw error;
+    }
+    throw new ServiceError(response.status);
+  }
+
   const core = Object.fromEntries(
-    coreMethodNames.map((method) => [
-      method,
-      async (...args: unknown[]) => {
-        const response = await request(`/api/core/${method}`, { method: 'POST', body: stringify(args) });
-        let reply: CoreReply;
-        try {
-          reply = parse(await response.text()) as CoreReply;
-        } catch {
-          throw new ServiceError(response.status);
-        }
-        if (reply?.ok === true && 'result' in reply) return reply.result;
-        if (reply?.ok === false && typeof reply.error?.message === 'string') {
-          const error = new Error(reply.error.message) as Error & { code?: string };
-          error.code = reply.error.code;
-          throw error;
-        }
-        throw new ServiceError(response.status);
-      },
-    ]),
+    coreMethodNames.map((method) => [method, async (...args: unknown[]) => callCore(method, args)]),
   ) as unknown as CoreApi;
 
   const unavailable = (phase: number) => async (): Promise<never> => {
@@ -160,6 +175,20 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     web: true,
     reportsErrors: false,
     core,
+    webRun: {
+      async readSnapshot(runId) {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await callCore('runSnapshot', [runId]);
+          } catch (error) {
+            if (attempt === 3 || (error as Error & { code?: string }).code !== 'snapshot-changed') throw error;
+          }
+        }
+      },
+      decide(command, { expectedWaitId }) {
+        return callCore('dispatch', [command], expectedWaitId);
+      },
+    },
     onEvent(fn) {
       eventSource();
       subscribers.add(fn);
