@@ -447,3 +447,84 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.match(turns[0]!.prompt, /ожидающий/);
   assert.match(turns[0]!.prompt, /новый/);
 });
+
+test('чат: мост отклоняет неверные аргументы до журнала и ядра', chatTest, async (t) => {
+  const { postCoreRaw, readCore } = await import('./server-testkit.test.js');
+  const fixture = await hostFixture(t);
+  const own = await fixture.core.createChat({ projectPath: fixture.project.path, agent: 'claude' });
+  const foreign = await fixture.core.createChat({ projectPath: makeRepo(), agent: 'claude' });
+  const methods = ['createChat', 'updateChat', 'grantChatFullAccess', 'allowChatMcp', 'answerChatPermission'] as const;
+  let coreCalls = 0;
+  const core = fixture.core as unknown as Record<(typeof methods)[number], () => Promise<never>>;
+  for (const method of methods) {
+    core[method] = async () => {
+      coreCalls++;
+      throw new Error('Ядро не должно быть вызвано');
+    };
+  }
+  const projectPath = fixture.project.path;
+  const invalid: [string, unknown[]][] = [
+    ['createChat', [{ projectPath, fullAccess: 'false' }]],
+    ['createChat', [{ projectPath, agent: 'unknown' }]],
+    ['createChat', [{ projectPath, dirs: null }]],
+    ['createChat', [{ projectPath, extra: true }]],
+    ['createChat', [{ projectPath }, undefined]],
+    ['updateChat', [own.id, null]],
+    ['updateChat', [own.id, { fullAccess: 'false' }]],
+    ['updateChat', [own.id, { edits: 0 }]],
+    ['updateChat', [own.id, { dirs: [null] }]],
+    ['updateChat', [own.id, { extra: undefined }]],
+    ['updateChat', [own.id, {}, undefined]],
+    ['grantChatFullAccess', [own.id, undefined]],
+    ['allowChatMcp', [own.id, null]],
+    ['allowChatMcp', [own.id, { server: '', tool: 'tool' }]],
+    ['allowChatMcp', [own.id, { server: 'server', tool: 'tool', always: 'false' }]],
+    ['allowChatMcp', [own.id, { server: 'server', tool: 'tool', extra: true }]],
+    ['answerChatPermission', [own.id, '', 'once']],
+    ['answerChatPermission', [own.id, null, 'once']],
+    ['answerChatPermission', [own.id, 'request', 'false']],
+    ['answerChatPermission', [own.id, 'request', 'once', undefined]],
+  ];
+  const requestIds: string[] = [];
+  for (const [method, args] of invalid) {
+    const requestId = crypto.randomUUID();
+    requestIds.push(requestId);
+    const response = await postCoreRaw(fixture.browser, fixture.origin, method, { args, requestId });
+    assert.equal(response.status, 400, `${method}: ${JSON.stringify(args)}`);
+    assert.deepEqual(await readCore(response), {
+      ok: false,
+      error: { code: 'invalid', message: 'Некорректные аргументы вызова' },
+    });
+  }
+
+  const withoutSubject = crypto.randomUUID();
+  requestIds.push(withoutSubject);
+  const nullOptions = await postCoreRaw(fixture.browser, fixture.origin, 'createChat', {
+    args: [null],
+    requestId: withoutSubject,
+  });
+  assert.equal(nullOptions.status, 403);
+  const denied: [string, unknown[]][] = [
+    ['updateChat', [foreign.id, {}]],
+    ['grantChatFullAccess', [foreign.id]],
+    ['allowChatMcp', [foreign.id, { server: 'server', tool: 'tool' }]],
+    ['answerChatPermission', [foreign.id, 'request', 'once']],
+  ];
+  for (const [method, args] of denied) {
+    const foreignId = crypto.randomUUID();
+    const missingId = crypto.randomUUID();
+    requestIds.push(foreignId, missingId);
+    const foreignResponse = await postCoreRaw(fixture.browser, fixture.origin, method, { args, requestId: foreignId });
+    const missingResponse = await postCoreRaw(fixture.browser, fixture.origin, method, {
+      args: ['chat-missing', ...args.slice(1)],
+      requestId: missingId,
+    });
+    assert.equal(foreignResponse.status, 403);
+    assert.equal(missingResponse.status, 403);
+    assert.deepEqual(await readCore(foreignResponse), await readCore(missingResponse));
+  }
+  assert.equal(coreCalls, 0);
+  for (const requestId of requestIds) {
+    assert.equal(fs.existsSync(path.join(fixture.dataDir, 'server', 'calls', requestId)), false);
+  }
+});
