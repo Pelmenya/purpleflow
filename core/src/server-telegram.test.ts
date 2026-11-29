@@ -374,7 +374,12 @@ test('телеграм: рестарт после сохранённого deliv
   const host = new FakeHost([delivered, delayed]);
   let now = 5_000_000;
   const first = startHandle(t, { dataDir, apiBase: bot.apiBase, host, now: () => now });
-  await waitFor(() => bot.requests.length === 2, 'Первый запуск не обработал очередь');
+  // stop() обрывает отправку без записи исхода: до остановки ждём оба исхода в очереди, а не запросы к боту.
+  await waitFor(() => {
+    const queue = new Map(readQueue(dataDir).map((entry) => [entry.key, entry]));
+    return queue.get(delivered.key)?.state === 'delivered' && Boolean(queue.get(delayed.key)?.lastError);
+  }, 'Первый запуск не обработал очередь');
+  assert.equal(bot.requests.length, 2);
   await first.stop();
 
   now += 1_000;
