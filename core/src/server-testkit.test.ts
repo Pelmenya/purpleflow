@@ -83,7 +83,7 @@ export async function listen(t: TestContext, handler: http.RequestListener): Pro
   return server.origin;
 }
 
-export function dropFirstCoreResponse(handler: http.RequestListener, method: string): http.RequestListener {
+export function dropFirstCoreResponse(handler: http.RequestListener, method: string, onDrop?: () => void): http.RequestListener {
   let dropped = false;
   return (req, res) => {
     if (dropped || req.method !== 'POST' || (req.url ?? '').split('?', 1)[0] !== `/api/core/${method}`) {
@@ -92,6 +92,7 @@ export function dropFirstCoreResponse(handler: http.RequestListener, method: str
     }
     dropped = true;
     res.end = (() => {
+      onDrop?.();
       res.destroy();
       return res;
     }) as typeof res.end;
@@ -159,11 +160,13 @@ export async function postCoreRaw(
   method: string,
   body: unknown = [],
   headers?: HeadersInit,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return browser.request(origin, `/api/core/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain; charset=utf-8', Origin: PUBLIC_ORIGIN, ...headers },
     body: await (await import('devalue')).stringify(body),
+    signal,
   });
 }
 

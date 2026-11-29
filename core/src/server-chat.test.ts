@@ -82,13 +82,17 @@ async function hostFixture(
   t: TestContext,
   hooks?: NonNullable<Parameters<typeof createServerApp>[2]>['testHooks'],
   stand = makeServerStand(t),
-  options: Pick<NonNullable<Parameters<typeof startTestHost>[0]>, 'runners'> & { dropFirst?: string[] } = {},
+  options: Pick<NonNullable<Parameters<typeof startTestHost>[0]>, 'runners'> & {
+    dropFirst?: Partial<Record<string, AbortController>>;
+  } = {},
 ): Promise<Fixture> {
   const settings = loadServerConfig(stand.configFile).settings;
   const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project, runners: options.runners });
   t.after(fixture.close);
   let handler = createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks });
-  for (const method of options.dropFirst ?? []) handler = dropFirstCoreResponse(handler, method);
+  for (const [method, controller] of Object.entries(options.dropFirst ?? {})) {
+    handler = dropFirstCoreResponse(handler, method, () => controller?.abort());
+  }
   const origin = await listen(t, handler);
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
@@ -145,6 +149,8 @@ function fakeTurns(stand: ReturnType<typeof makeServerStand>): { args: string[];
 test('чат: закрыть клиент до ответа и продолжить с другого устройства', chatTest, async (t) => {
   const answerStarted = deferred();
   const answerGate = deferred();
+  const createController = new AbortController();
+  const sendController = new AbortController();
   let turns = 0;
   const fixture = await hostFixture(t, undefined, makeServerStand(t), {
     runners: {
@@ -155,7 +161,7 @@ test('чат: закрыть клиент до ответа и продолжи�
         return { ok: true, text: `Ответ ${turns}`, usage: emptyUsage() };
       }) as never,
     },
-    dropFirst: ['createChat', 'sendChat'],
+    dropFirst: { createChat: createController, sendChat: sendController },
   });
   const firstClient = fixture.browser;
   const createBody = {
@@ -164,7 +170,10 @@ test('чат: закрыть клиент до ответа и продолжи�
   };
 
   try {
-    const createRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'createChat', createBody));
+    const createRejection = assert.rejects(
+      postCoreRaw(firstClient, fixture.origin, 'createChat', createBody, undefined, createController.signal),
+      { name: 'AbortError' },
+    );
     const createdCall = await callDone(fixture.dataDir, createBody.requestId);
     await createRejection;
     assert.equal(createdCall.status, 200);
@@ -188,7 +197,9 @@ test('чат: закрыть клиент до ответа и продолжи�
       args: [chat.id, '', [{ name: 'raw.bin', data: bytes }]],
       requestId: crypto.randomUUID(),
     };
-    const sendRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'sendChat', sendBody));
+    const sendRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'sendChat', sendBody, undefined, sendController.signal), {
+      name: 'AbortError',
+    });
     const sentCall = await callDone(fixture.dataDir, sendBody.requestId);
     await sendRejection;
     assert.equal(sentCall.status, 200);

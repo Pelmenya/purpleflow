@@ -46,6 +46,7 @@ function postTask(browser: Browser, origin: string, submissionId: string, task =
 test('старт: задача из браузера продолжается после закрытия клиента', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const plannerStarted = deferred();
   const plannerGate = deferred();
+  const controller = new AbortController();
   const fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) });
   const fixture = await startTestHost({
     runners: {
@@ -61,7 +62,10 @@ test('старт: задача из браузера продолжается п
   t.after(() => fixture.close());
   const starts = watchStarts(fixture.core);
   const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
-  const origin = await listen(t, dropFirstCoreResponse(createServerApp(config, fixture.host), 'dispatch'));
+  const origin = await listen(
+    t,
+    dropFirstCoreResponse(createServerApp(config, fixture.host), 'dispatch', () => controller.abort()),
+  );
   const clientA = new Browser();
   const clientB = new Browser();
 
@@ -91,7 +95,9 @@ test('старт: задача из браузера продолжается п
     };
     const requestId = crypto.randomUUID();
     const body = { args: [{ type: 'run.start', input }], requestId };
-    const rejection = assert.rejects(postCoreRaw(clientA, origin, 'dispatch', body));
+    const rejection = assert.rejects(postCoreRaw(clientA, origin, 'dispatch', body, undefined, controller.signal), {
+      name: 'AbortError',
+    });
     const ledger = openCallLedger(fixture.dataDir);
     const deadline = Date.now() + 30_000;
     let runId: string | undefined;
