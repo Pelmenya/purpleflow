@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { emptyUsage, type AgentResult, type AgentRunOptions } from './agents/common.js';
 import { Orchestrator } from './orchestrator.js';
 import type { CoreEvent, CoreSettings, RunFile } from './types.js';
@@ -16,7 +17,7 @@ type Claude = (o: AgentRunOptions) => Promise<AgentResult> | AgentResult;
 
 function setup(t: { after: (fn: () => void) => void }, claude: Claude = () => okReply(), maxParallel = 2) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stop-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const at =

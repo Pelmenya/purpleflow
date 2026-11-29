@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { emptyUsage } from './agents/common.js';
 import { Orchestrator } from './orchestrator.js';
 import { attentionIntent, type AttentionIntent } from './server/attention.js';
@@ -72,7 +73,7 @@ exit 0
     getSettings: () => settings,
     keepFailedStart,
   });
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   return { core, k: core.kernel, repo, env };
 }
 
@@ -217,7 +218,7 @@ test('хост: intent неудачного старта и ожидания, ч
   t.after(async () => {
     await fixture.close();
     for (const dir of [root, fixture.dataDir, fixture.project.path, foreignPath]) {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await removeTree(dir);
     }
   });
   const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host));
@@ -309,7 +310,7 @@ test(
     t.after(async () => {
       await fixture.close();
       for (const dir of [fixture.dataDir, fixture.project.path, foreignPath]) {
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeTree(dir);
       }
     });
     waitingRunFixture(fixture.dataDir, fixture.project.path, { next: 'gate1', status: 'running' });

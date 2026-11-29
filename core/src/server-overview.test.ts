@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { emptyUsage } from './agents/common.js';
 import type { ServerConfig } from './server/config.js';
 import { startHost, type Host, type StartHostOptions } from './server/host.js';
@@ -83,7 +84,7 @@ function configFor(t: TestContext, root: string, project: string, port = 0): Ser
 
 function tempRoot(t: TestContext): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-server-overview-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   return root;
 }
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { emptyUsage, type AgentResult, type AgentRunOptions } from './agents/common.js';
 import { opencodeMajor } from './agents/opencode.js';
 import { ShuttingDownError } from './kernel.js';
@@ -25,7 +26,7 @@ function setup(
   options: { maxParallel?: number; allowProject?: (projectPath: string) => boolean } = {},
 ) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-server-core-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   t.after(killAll);
   const at =
     (cwd: string) =>

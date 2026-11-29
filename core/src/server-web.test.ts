@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { removeTree } from './cleanup-testkit.test.js';
 import { createServerApp } from './server/main.js';
 import { DEFAULT_WEB_DIR, LOGIN_CSP, WINDOW_CSP } from './server/web-assets.js';
 import {
@@ -19,7 +20,7 @@ import {
 
 async function webFixture(t: TestContext, built = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-server-web-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   const fixture = await startTestHost({ dataDir: root, project: { path: root } });
   t.after(fixture.close);
   const config = configFor(t, root, fixture.project, fixture.settings);
