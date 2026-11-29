@@ -1,0 +1,22 @@
+{
+  "$comment": "Таблица «файл → скилл» для хука петли. Текстовая таблица для всех исполнителей — в ralph.project.md.",
+  "skills": {
+    "files": [
+      {
+        "pattern": "(^|/)app/src/(renderer|web)/.*\\.(tsx|css|html)$",
+        "skills": ["ui-ux-pro-max", "web-design-guidelines"],
+        "why": "интерфейс — правило .claude/rules/mockups.md, вёрстка 1:1 по мокапу из карточки"
+      },
+      {
+        "pattern": "(^|/)app/src/(renderer|web)/.*\\.tsx$",
+        "skills": ["vercel-react-best-practices"],
+        "why": "компонент React"
+      },
+      {
+        "pattern": "(^|/)docs/roadmap/mockups/",
+        "skills": ["ui-ux-pro-max", "web-design-guidelines"],
+        "why": "мокап утверждает владелец, основа — существующий дизайн"
+      }
+    ]
+  }
+}

@@ -1,6 +1,8 @@
 // Свидетельства одной вехи: card-N.md (проверенное тело), attack-N.txt,
 // attack-comp.txt и triage.md с разбором каждой #N. N — реальный номер issue.
-import { execFileSync } from 'node:child_process';
+// Перед печатью каждая карточка обязана нести разделы «Первый шаг сессии — скиллы» и «Мокапы»
+// (.claude/rules/mockups.md): хук скиллов петли не действует на Kimi, а печать — на любого исполнителя.
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -49,6 +51,38 @@ function evidence(dir, number, title, known = []) {
     });
   return { number, title, cards, composition: hash(composition), triage: hash(triage) };
 }
+function sectionOf(body, name) {
+  return body.split(`\n## ${name}\n`)[1]?.split(/^## /m)[0].trim();
+}
+function requireMockups(id, body) {
+  const skills = sectionOf(body, 'Первый шаг сессии — скиллы');
+  requireValue(skills, `#${id}: нет раздела «Первый шаг сессии — скиллы»`);
+  const mockups = sectionOf(body, 'Мокапы');
+  requireValue(mockups, `#${id}: нужен раздел «Мокапы» — файлы и блоки или «Не нужны: причина»`);
+  const scope = sectionOf(body, 'Границы') ?? '';
+  const ui = [...scope.matchAll(/app\/src\/(?:renderer|web)\/[\w./-]+\.(tsx|css|html)\b/g)].map((match) => match[1]);
+  const declined = /^Не нужны/.test(mockups);
+  if (declined) {
+    requireValue(/^Не нужны: \S.{9,}/.test(mockups), `#${id}: «Не нужны» без причины`);
+    requireValue(!ui.includes('css') && !ui.includes('html'), `#${id}: правка стилей или разметки (css, html) без мокапа`);
+  } else {
+    const lines = mockups.split('\n').filter((line) => line.includes('.dc.html'));
+    requireValue(lines.length, `#${id}: укажи файл мокапа docs/roadmap/mockups/*.dc.html`);
+    for (const line of lines) {
+      const [, file, block] = /`(docs\/roadmap\/mockups\/[\w.-]+\.dc\.html)`(?:\s*→\s*(\S.*))?/.exec(line) ?? [];
+      requireValue(file, `#${id}: укажи файл мокапа docs/roadmap/mockups/*.dc.html в строке «${line.trim()}»`);
+      requireValue(block, `#${id}: у ${file} не назван блок («файл → блок»)`);
+      // Мокап попадает в main только после утверждения владельцем.
+      const found = spawnSync('git', ['cat-file', '-e', `origin/main:${file}`], { cwd: root });
+      requireValue(found.status === 0, `#${id}: мокапа ${file} нет в origin/main`);
+    }
+    requireValue(sectionOf(body, 'Приёмка')?.includes('1:1'), `#${id}: в «Приёмке» нет «1:1» по мокапу`);
+  }
+  if (declined && !ui.length) return;
+  const required = ['.claude/rules/mockups.md', 'ui-ux-pro-max', 'web-design-guidelines'];
+  if (ui.includes('tsx')) required.push('vercel-react-best-practices');
+  for (const name of required) requireValue(skills.includes(name), `#${id}: в разделе скиллов нет ${name}`);
+}
 function stamp(number) {
   requireValue(/^\d+$/.test(number), 'Укажи номер вехи GitHub');
   const [{ title }] = api(`milestones/${number}`);
@@ -58,9 +92,9 @@ function stamp(number) {
   // Полные сообщения: при слиянии merge-коммитом название PR фазы стоит в теле, а не в заголовке.
   const subjects = execFileSync('git', ['log', 'origin/main', '--format=%B'], { cwd: root, encoding: 'utf8' });
   for (const { id } of result.cards) {
-    const section = read(path.join(dir, `card-${id}.md`))
-      .split(/^## Предпосылки\s*$/m)[1]
-      ?.split(/^## /m)[0];
+    const body = read(path.join(dir, `card-${id}.md`));
+    requireMockups(id, body);
+    const section = body.split(/^## Предпосылки\s*$/m)[1]?.split(/^## /m)[0];
     requireValue(section?.trim(), `#${id}: пропущены предпосылки`);
     for (const [, phase] of section.matchAll(/Ф(\d+[a-z]*)/g))
       requireValue(new RegExp(`^(?:feat: )?Ralph · Ф${phase}: `, 'm').test(subjects), `#${id}: нужна Ф${phase} в origin/main`);
