@@ -14,6 +14,7 @@ import { RunStore, writeAtomic } from '../store.js';
 import type { ChangeDocs, ChatFile, ChatSummary, CoreSettings, DiffFile, GateId, RunFile, RunStatus, StageId } from '../types.js';
 import { AccessError, admitCall, admitEvent, admitScope, createAccessContext, filterResult, redactSecrets } from './access.js';
 import { attentionIntent, type AttentionIntent } from './attention.js';
+import { InvalidCallArguments, validateCoreArgs } from './call-arguments.js';
 import { CallLedgerReadError, openCallLedger } from './call-ledger.js';
 import type { ServerProject } from './config.js';
 import { coreError, coreSuccess, type CoreResponse } from './core-reply.js';
@@ -364,7 +365,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     const responseFromError = (error: unknown): CoreResponse => {
       if (error instanceof ShuttingDownError) throw error;
       if (error instanceof HostRequestError) return coreError(error.status, error.code, error.message);
-      if (error instanceof InvalidDecisionError) return coreError(400, 'invalid', error.message);
+      if (error instanceof InvalidDecisionError || error instanceof InvalidCallArguments) return coreError(400, 'invalid', error.message);
       if (error instanceof AccessError) return coreError(403, error.code, error.message);
       const message = error instanceof Error ? error.message : String(error);
       return coreError(200, 'error', redactSecrets(message, secrets));
@@ -385,10 +386,27 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return redactSecrets({ runId: command.runId }, secrets);
         }
       }
-      const target: unknown = Reflect.get(runningCore, method);
-      if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
-      const result = await Reflect.apply(target, runningCore, args);
-      return redactSecrets(filterResult(access, method, result), secrets);
+      const call = async (): Promise<unknown> => {
+        const target: unknown = Reflect.get(runningCore, method);
+        if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
+        const result = await Reflect.apply(target, runningCore, args);
+        return redactSecrets(filterResult(access, method, result), secrets);
+      };
+      const command = method === 'dispatch' ? (args[0] as CoreCommand | undefined) : undefined;
+      const serialized =
+        method === 'getPrStatus' || method === 'getPrDetails' || (command && /^run\.(merge|pr|prMerge|delete|restore)$/.test(command.type));
+      const runId =
+        method === 'getPrStatus' || method === 'getPrDetails'
+          ? (args[0] as string)
+          : command && 'runId' in command
+            ? command.runId
+            : undefined;
+      if (!serialized || !runId) return call();
+      return runningCore.kernel.withRunLock(runId, async () => {
+        if (hostClosing || runningCore.kernel.closing) throw new ShuttingDownError();
+        admitCall(access, method, args);
+        return call();
+      });
     };
     const performCall = async (
       method: keyof CoreApi,
@@ -400,6 +418,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       if (!requestId || !fingerprint) {
         try {
           admitCall(access, method, args);
+          validateCoreArgs(method, args);
           return coreSuccess(await invokeCore(method, args, expectedWaitId));
         } catch (error) {
           return responseFromError(error);
@@ -421,6 +440,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
         }
 
         const scope = admitCall(access, method, args);
+        validateCoreArgs(method, args);
         await callLedger.writePending(requestId, { fingerprint, scope });
         let response: CoreResponse;
         try {
