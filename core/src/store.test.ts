@@ -46,10 +46,7 @@ test('RunStore: listFull читает индекс один раз и возвр
   );
   assert.equal(runs.find((run) => run.id === 'r1')?.task, 'Полная задача');
   assert.equal(runs.find((run) => run.id === 'r2')?.testCommand, 'npm test');
-  assert.equal(
-    readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dir, 'data', 'runs.json')).length,
-    1,
-  );
+  assert.equal(readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dir, 'data', 'runs.json')).length, 1);
 });
 
 test('RunStore: копия в данных приложения важнее файла в рабочей копии, который может править агент', (t) => {

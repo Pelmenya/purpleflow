@@ -811,8 +811,7 @@ test('мост: файлы worktree читаются без расширения
   fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(worktree, 'outside.txt'));
   const run = waitingRunFixture(dataDir, project.path, { id: 'files-run', next: 'gate1', worktreePath: worktree });
   const readFileSync = t.mock.method(fs, 'readFileSync');
-  const indexReads = () =>
-    readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dataDir, 'runs.json')).length;
+  const indexReads = () => readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dataDir, 'runs.json')).length;
   let coreCalls = 0;
   const listChatFiles = core.listChatFiles.bind(core);
   const readChatFile = core.readChatFile.bind(core);
