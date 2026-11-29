@@ -231,6 +231,19 @@ function admitCommand(context: AccessContext, value: unknown): CallScope {
   return [canonicalProject(context, run.projectPath)];
 }
 
+export interface CallAdmission {
+  readonly scope: CallScope;
+  readonly runFiles?: RunFilesAccess;
+}
+
+export function admitCallDetails(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallAdmission {
+  if (CORE_CALLS[method].access === 'projectOrRunFiles' && isRunFilesPath(context, args[0])) {
+    const runFiles = admitRunFiles(context, args);
+    return { scope: [runFiles.projectPath], runFiles };
+  }
+  return { scope: admitCall(context, method, args) };
+}
+
 export function admitCall(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallScope {
   switch (CORE_CALLS[method].access) {
     case 'run': {

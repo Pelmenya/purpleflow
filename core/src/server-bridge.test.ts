@@ -810,6 +810,9 @@ test('мост: файлы worktree читаются без расширения
   fs.writeFileSync(path.join(dataDir, 'secret.txt'), 'секрет');
   fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(worktree, 'outside.txt'));
   const run = waitingRunFixture(dataDir, project.path, { id: 'files-run', next: 'gate1', worktreePath: worktree });
+  const readFileSync = t.mock.method(fs, 'readFileSync');
+  const indexReads = () =>
+    readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dataDir, 'runs.json')).length;
   let coreCalls = 0;
   const listChatFiles = core.listChatFiles.bind(core);
   const readChatFile = core.readChatFile.bind(core);
@@ -826,9 +829,11 @@ test('мост: файлы worktree читаются без расширения
   assert.equal(listed.status, 200);
   assert.equal(listed.reply.ok, true);
   assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
+  assert.equal(indexReads(), 2);
   const read = await host.callCore('readChatFile', [worktree, 'visible.txt']);
   assert.equal(read.status, 200);
   assert.deepEqual(read.reply.ok && (read.reply.result as { text: string }).text, 'содержимое worktree');
+  assert.equal(indexReads(), 3);
   assert.equal(coreCalls, 2);
 
   const projectFiles = await host.callCore('listChatFiles', [project.path]);

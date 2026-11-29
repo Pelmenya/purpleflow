@@ -15,6 +15,7 @@ import type { ChangeDocs, ChatFile, ChatSummary, CoreSettings, DiffFile, GateId,
 import {
   AccessError,
   admitCall,
+  admitCallDetails,
   admitEvent,
   admitRunFiles,
   admitScope,
@@ -22,9 +23,9 @@ import {
   createAccessContext,
   filterResult,
   filterRunFileList,
-  isRunFilesPath,
   redactSecrets,
   sameRunFilesAccess,
+  type RunFilesAccess,
 } from './access.js';
 import { attentionIntent, type AttentionIntent } from './attention.js';
 import { InvalidCallArguments, validateCoreArgs } from './call-arguments.js';
@@ -419,7 +420,12 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       const message = error instanceof Error ? error.message : String(error);
       return coreError(200, 'error', redactSecrets(message, secrets));
     };
-    const invokeCore = async (method: keyof CoreApi, args: unknown[], expectedWaitId: string | undefined): Promise<unknown> => {
+    const invokeCore = async (
+      method: keyof CoreApi,
+      args: unknown[],
+      expectedWaitId: string | undefined,
+      runFiles: RunFilesAccess | undefined,
+    ): Promise<unknown> => {
       if (method === 'dispatch') {
         const command = args[0] as CoreCommand;
         if (/^gate\.(approve|reject|cancel|accept|answer|fix)$/.test(command.type)) {
@@ -435,10 +441,6 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return redactSecrets({ runId: command.runId }, secrets);
         }
       }
-      const runFiles =
-        (method === 'listChatFiles' || method === 'readChatFile') && isRunFilesPath(access, args[0])
-          ? admitRunFiles(access, args)
-          : undefined;
       const call = async (): Promise<unknown> => {
         const target: unknown = Reflect.get(runningCore, method);
         if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
@@ -468,7 +470,9 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       });
     };
     const admitHostCall = (method: HostCall, args: unknown[]) =>
-      method === 'settingsSet' || method === 'settingsEncryptionAvailable' ? 'owner' : admitCall(access, method, args);
+      method === 'settingsSet' || method === 'settingsEncryptionAvailable'
+        ? { scope: 'owner' as const }
+        : admitCallDetails(access, method, args);
     const validateHostCall = (method: HostCall, args: unknown[]): void => {
       if (method === 'settingsSet') {
         if (args.length !== 1) throw new InvalidCallArguments();
@@ -479,10 +483,15 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
         validateCoreArgs(method, args);
       }
     };
-    const invokeHostCall = async (method: HostCall, args: unknown[], expectedWaitId: string | undefined): Promise<unknown> => {
+    const invokeHostCall = async (
+      method: HostCall,
+      args: unknown[],
+      expectedWaitId: string | undefined,
+      runFiles: RunFilesAccess | undefined,
+    ): Promise<unknown> => {
       if (method === 'settingsSet') return hostSettings.applyPatch(args[0]);
       if (method === 'settingsEncryptionAvailable') return hostSettings.encryptionAvailable();
-      return invokeCore(method, args, expectedWaitId);
+      return invokeCore(method, args, expectedWaitId, runFiles);
     };
     const performCall = async (
       method: HostCall,
@@ -493,9 +502,9 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     ): Promise<CoreResponse> => {
       if (!requestId || !fingerprint) {
         try {
-          admitHostCall(method, args);
+          const admission = admitHostCall(method, args);
           validateHostCall(method, args);
-          return coreSuccess(await invokeHostCall(method, args, expectedWaitId));
+          return coreSuccess(await invokeHostCall(method, args, expectedWaitId, admission.runFiles));
         } catch (error) {
           return responseFromError(error);
         }
@@ -515,18 +524,18 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return stored.state === 'done' ? { status: stored.status, reply: stored.reply } : outcomeUnknown();
         }
 
-        const scope = admitHostCall(method, args);
+        const admission = admitHostCall(method, args);
         validateHostCall(method, args);
-        await callLedger.writePending(requestId, { fingerprint, scope });
+        await callLedger.writePending(requestId, { fingerprint, scope: admission.scope });
         let response: CoreResponse;
         try {
-          response = coreSuccess(await invokeHostCall(method, args, expectedWaitId));
+          response = coreSuccess(await invokeHostCall(method, args, expectedWaitId, admission.runFiles));
         } catch (error) {
           response = responseFromError(error);
         }
         if (hostClosing && !(method === 'settingsSet' && response.reply.ok)) return response;
         try {
-          await callLedger.writeDone(requestId, { fingerprint, scope, ...response });
+          await callLedger.writeDone(requestId, { fingerprint, scope: admission.scope, ...response });
         } catch {
           return outcomeUnknown();
         }
