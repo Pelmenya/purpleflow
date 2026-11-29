@@ -109,6 +109,27 @@ test('журнал: HTTP-статус done конечный, целый и на�
   }
 });
 
+test('журнал: потеря ключа восстановима только в действительно пустом журнале', async (t) => {
+  const { dataDir, ledger } = fixture(t);
+  const keyFile = path.join(dataDir, 'server', 'calls.key');
+  const originalKey = fs.readFileSync(keyFile);
+
+  fs.rmSync(keyFile);
+  const recovered = openCallLedger(dataDir);
+  const replacementKey = fs.readFileSync(keyFile);
+  assert.equal(replacementKey.length, 32);
+  assert.notDeepEqual(replacementKey, originalKey);
+  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+
+  await recovered.writePending(crypto.randomUUID(), {
+    fingerprint: ledger.fingerprint('createChat', [{}], undefined),
+    scope: 'owner',
+  });
+  fs.rmSync(keyFile);
+  assert.throws(() => openCallLedger(dataDir));
+  assert.equal(fs.existsSync(keyFile), false);
+});
+
 test('журнал: существующий журнал без читаемого ключа не получает новый ключ', (t) => {
   const { dataDir } = fixture(t);
   const keyFile = path.join(dataDir, 'server', 'calls.key');

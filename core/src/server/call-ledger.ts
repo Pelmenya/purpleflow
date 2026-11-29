@@ -106,10 +106,10 @@ export function openCallLedger(dataDir: string): CallLedger {
   const serverDir = path.join(dataDir, 'server');
   const callsDir = path.join(serverDir, 'calls');
   const keyFile = path.join(serverDir, 'calls.key');
-  const existing = fs.existsSync(callsDir);
   fs.mkdirSync(callsDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(callsDir, 0o700);
-  const key = openKey(keyFile, !existing);
+  const replaceMissing = fs.readdirSync(callsDir).length === 0;
+  const key = openKey(keyFile, replaceMissing);
   const fileFor = (requestId: string): string => {
     if (!requestIdPattern.test(requestId)) throw new Error('Некорректный идентификатор запроса');
     return path.join(callsDir, requestId);
