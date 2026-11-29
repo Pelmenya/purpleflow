@@ -391,6 +391,7 @@ export async function startTestHost(
     dataDir?: string;
     runners?: CoreOptions['runners'];
     settings?: CoreSettings;
+    settingsKeyFile?: string;
     project?: Partial<ServerProject>;
     projects?: ServerProject[];
     agentEnv?: NodeJS.ProcessEnv;
@@ -431,6 +432,7 @@ export async function startTestHost(
     promptsDir: PROMPTS,
     projects: opts.projects ?? [project],
     settings,
+    settingsKeyFile: opts.settingsKeyFile,
     agentEnv: opts.agentEnv ?? env,
     runners: opts.runners,
     onCore: (value) => {

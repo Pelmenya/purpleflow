@@ -216,6 +216,68 @@ test('хост: второй экземпляр на том же каталог�
   await second.close();
 });
 
+test('хост: прямой патч публикуется до settingsChanged, переживает рестарт и отклонён при закрытии', linux, async (t) => {
+  const { root, options, dataDir } = setup(t);
+  const keyFile = path.join(root, 'settings-key');
+  fs.writeFileSync(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+  let changed = 0;
+  const host = await openHost(t, {
+    ...options,
+    settingsKeyFile: keyFile,
+    onCore(core) {
+      const original = core.settingsChanged.bind(core);
+      core.settingsChanged = () => {
+        assert.equal(core.kernel.opts.getSettings().maxParallel, 5);
+        changed++;
+        original();
+      };
+    },
+  });
+  assert.ok(host.settings);
+  const settingsApi = host.settings;
+  const applied = settingsApi.applyPatch({ maxParallel: 5 });
+  assert.equal(applied.maxParallel, 5);
+  assert.equal(applied.unreadable, false);
+  assert.equal(changed, 1);
+  await host.close();
+  assert.throws(() => settingsApi.applyPatch({ maxParallel: 6 }), /останавливается/);
+
+  let restoredCore = 0;
+  const reopened = await openHost(t, {
+    ...options,
+    settingsKeyFile: keyFile,
+    onCore: (core) => (restoredCore = core.kernel.opts.getSettings().maxParallel ?? 0),
+  });
+  assert.equal(reopened.settings?.readPublic().maxParallel, 5);
+  assert.equal(restoredCore, 5);
+  assert.equal(fs.existsSync(path.join(dataDir, 'server', 'settings.enc')), true);
+});
+
+test('хост: повреждённый снимок отклоняет запуск до onCore и сохраняется для восстановления', linux, async (t) => {
+  const { root, options, dataDir } = setup(t);
+  const keyFile = path.join(root, 'settings-key');
+  fs.writeFileSync(keyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+  const first = await startHost({ ...options, settingsKeyFile: keyFile });
+  first.settings!.applyPatch({ maxParallel: 4 });
+  await first.close();
+  const snapshot = path.join(dataDir, 'server', 'settings.enc');
+  const before = fs.readFileSync(snapshot);
+  const container = JSON.parse(before.toString('utf8')) as { tag: string };
+  const tag = Buffer.from(container.tag, 'base64');
+  tag[0]! ^= 1;
+  container.tag = tag.toString('base64');
+  fs.writeFileSync(snapshot, JSON.stringify(container), { mode: 0o600 });
+  const damaged = fs.readFileSync(snapshot);
+  let coreCalls = 0;
+
+  await assert.rejects(startHost({ ...options, settingsKeyFile: keyFile, onCore: () => coreCalls++ }));
+  assert.equal(coreCalls, 0);
+  assert.deepEqual(fs.readFileSync(snapshot), damaged);
+  fs.writeFileSync(snapshot, before, { mode: 0o600 });
+  const restored = await openHost(t, { ...options, settingsKeyFile: keyFile });
+  assert.equal(restored.settings?.readPublic().maxParallel, 4);
+});
+
 test('хост: некорректные проекты отклонены без создания ядра, каталог после отказа свободен', linux, async (t) => {
   const { root, options, project } = setup(t);
   const alias = path.join(root, 'project-alias');

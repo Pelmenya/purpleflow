@@ -39,6 +39,7 @@ export interface ServerConfig {
   publicOrigin: string;
   port: number;
   secretFile: string;
+  settingsKeyFile?: string;
   webDir?: string;
   telegram?: TelegramConfig;
   settings: CoreSettings;
@@ -46,7 +47,18 @@ export interface ServerConfig {
 
 type JsonObject = Record<string, unknown>;
 
-const ROOT_KEYS = ['dataDir', 'promptsDir', 'projects', 'publicOrigin', 'port', 'secretFile', 'webDir', 'telegram', 'settings'];
+const ROOT_KEYS = [
+  'dataDir',
+  'promptsDir',
+  'projects',
+  'publicOrigin',
+  'port',
+  'secretFile',
+  'settingsKeyFile',
+  'webDir',
+  'telegram',
+  'settings',
+];
 const SETTINGS_KEYS = [
   'toolPaths',
   'models',
@@ -138,7 +150,7 @@ function integerAt(file: string, value: unknown, field: string, min: number, max
   return value;
 }
 
-function mergeSettings(file: string, value: unknown, settings: CoreSettings): void {
+export function mergeSettings(file: string, value: unknown, settings: CoreSettings): void {
   const raw = objectAt(file, value, 'settings');
   rejectUnknownKeys(file, raw, SETTINGS_KEYS, 'settings');
   if (raw.toolPaths !== undefined) {
@@ -320,6 +332,9 @@ export function loadServerConfig(file: string): ServerConfig {
     publicOrigin: publicOriginAt(file, raw.publicOrigin),
     port: integerAt(file, raw.port, 'port', 1, 65535),
     secretFile: absolutePath(file, raw.secretFile, 'secretFile'),
+    ...(raw.settingsKeyFile === undefined
+      ? {}
+      : { settingsKeyFile: absolutePath(file, raw.settingsKeyFile, 'settingsKeyFile') }),
     ...(raw.webDir === undefined ? {} : { webDir: absolutePath(file, raw.webDir, 'webDir') }),
     ...(raw.telegram === undefined ? {} : { telegram: telegramAt(file, raw.telegram) }),
     settings,

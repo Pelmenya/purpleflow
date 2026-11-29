@@ -10,6 +10,7 @@ import type { ServerConfig } from './config.js';
 import { InvalidDecisionError } from './decisions.js';
 import { HostRequestError, type Host } from './host.js';
 import { checkOrigin, readBody, rejectBody } from './session.js';
+import { projectPublicSettings, type ServerPublicSettings } from './settings-store.js';
 
 const BODY_LIMIT = 32 * 1024 * 1024;
 const EVENT_BUFFER_LIMIT = 8 * 1024 * 1024;
@@ -58,8 +59,7 @@ export function closeAllStreams(): void {
   for (const stream of allStreams) closeStream(stream);
 }
 
-function publicSettings(config: ServerConfig): Record<string, unknown> {
-  const settings = config.settings;
+function publicSettings(settings: ServerPublicSettings): Record<string, unknown> {
   return {
     toolPaths: settings.toolPaths,
     models: settings.models,
@@ -73,8 +73,8 @@ function publicSettings(config: ServerConfig): Record<string, unknown> {
     userConfig: settings.userConfig,
     proxy: {
       baseUrl: settings.proxy.baseUrl,
-      codexBaseUrl: settings.proxy.codexBaseUrl ?? '',
-      hasKey: settings.proxy.apiKey.length > 0,
+      codexBaseUrl: settings.proxy.codexBaseUrl,
+      hasKey: settings.proxy.hasKey,
     },
   };
 }
@@ -182,7 +182,8 @@ export function createBridgeHandler(
     const route = new URL(req.url ?? '/', 'http://localhost').pathname;
     const method = req.method ?? '';
     if (route === '/api/settings' && method === 'GET') {
-      send(res, 200, JSON.stringify(publicSettings(config)), 'application/json; charset=utf-8');
+      const current = host.settings?.readPublic() ?? projectPublicSettings(config.settings, false);
+      send(res, 200, JSON.stringify(publicSettings(current)), 'application/json; charset=utf-8');
       return true;
     }
     if (route === '/api/events' && method === 'GET') {

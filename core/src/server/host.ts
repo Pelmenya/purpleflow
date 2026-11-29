@@ -20,12 +20,14 @@ import type { ServerProject } from './config.js';
 import { coreError, coreSuccess, type CoreResponse } from './core-reply.js';
 import { InvalidDecisionError, type ExpectedCommand, type ExpectedDecision } from './decisions.js';
 import { createServerCore, type ServerCore } from './guard.js';
+import { openSettingsStore, projectPublicSettings, type ServerPublicSettings } from './settings-store.js';
 
 export interface StartHostOptions {
   dataDir: string;
   promptsDir: string;
   projects: ServerProject[];
   settings: CoreSettings;
+  settingsKeyFile?: string;
   agentEnv: NodeJS.ProcessEnv;
   onEvent?: Listener;
   runners?: CoreOptions['runners'];
@@ -71,8 +73,15 @@ export class HostRequestError extends Error {
   }
 }
 
+export interface HostSettings {
+  readPublic(): ServerPublicSettings;
+  encryptionAvailable(): boolean;
+  applyPatch(value: unknown): ServerPublicSettings;
+}
+
 export interface Host {
   readonly dataDir: string;
+  readonly settings?: HostSettings;
   callCore(method: keyof CoreApi, args: unknown[], meta?: { requestId?: string; expectedWaitId?: string }): Promise<CoreResponse>;
   onCoreEvent(fn: (event: CoreEvent) => void): () => void;
   snapshot(): Promise<HostSnapshot>;
@@ -154,6 +163,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       throw error;
     });
     const callLedger = openCallLedger(realDataDir);
+    const settingsStore = openSettingsStore(realDataDir, opts.settings, opts.settingsKeyFile);
 
     const ids = new Set<string>();
     const paths = new Set<string>();
@@ -197,7 +207,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       dataDir: realDataDir,
       promptsDir: opts.promptsDir,
       env: opts.agentEnv,
-      getSettings: () => opts.settings,
+      getSettings: () => settingsStore.getSettings(),
       allowProject,
       keepFailedStart: true,
       runners: opts.runners,
@@ -348,6 +358,21 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     const inFlight = new Map<string, { hash: string; promise: Promise<StartTaskResult> }>();
     const chatInFlight = new Map<string, { hash: string; promise: Promise<SendChatResult> }>();
     let hostClosing = false;
+    const readPublicSettings = (): ServerPublicSettings =>
+      redactSecrets(projectPublicSettings(settingsStore.getSettings(), settingsStore.unreadable()), [
+        ...secrets,
+        settingsStore.getSettings().proxy.apiKey,
+      ]);
+    const hostSettings: HostSettings = {
+      readPublic: readPublicSettings,
+      encryptionAvailable: () => settingsStore.encryptionAvailable(),
+      applyPatch(value) {
+        if (hostClosing) throw new ShuttingDownError();
+        settingsStore.applyPatch(value);
+        runningCore.settingsChanged();
+        return readPublicSettings();
+      },
+    };
     let activeOperations = 0;
     let notifyOperationsIdle: (() => void) | undefined;
     const operationStarted = (): void => {
@@ -462,6 +487,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     let closing: Promise<void> | undefined;
     return {
       dataDir: realDataDir,
+      settings: hostSettings,
       callCore(method, args, meta) {
         if (hostClosing) throw new ShuttingDownError();
         const requestId = meta?.requestId;

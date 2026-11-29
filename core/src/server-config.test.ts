@@ -66,6 +66,18 @@ function assertConfigError(file: string, field: string, forbidden?: string): voi
   );
 }
 
+test('конфиг: settingsKeyFile необязателен, принимает только абсолютный путь', (t) => {
+  const dir = tempDir(t);
+  const keyFile = path.join(dir, 'settings-key');
+  const file = writeConfig(dir, { ...minimalConfig(dir), settingsKeyFile: keyFile });
+  assert.equal(loadServerConfig(file).settingsKeyFile, keyFile);
+  assert.equal(loadServerConfig(writeConfig(dir, minimalConfig(dir))).settingsKeyFile, undefined);
+
+  for (const settingsKeyFile of [null, '', 'relative/settings-key']) {
+    assertConfigError(writeConfig(dir, { ...minimalConfig(dir), settingsKeyFile }), 'settingsKeyFile');
+  }
+});
+
 test('конфиг: повреждённый JSON — ошибка называет файл и не содержит метку из содержимого', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'broken.json');

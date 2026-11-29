@@ -688,6 +688,7 @@ export async function startService(
       promptsDir: config.promptsDir,
       projects: config.projects,
       settings: config.settings,
+      settingsKeyFile: config.settingsKeyFile,
       agentEnv,
     }),
   );

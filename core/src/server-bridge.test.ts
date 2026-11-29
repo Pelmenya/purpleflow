@@ -885,13 +885,28 @@ test('мост: настройки не содержат apiKey и окруже�
     claudeAuth: 'env' as const,
     userConfig: false,
   };
-  const { origin, browser } = await fixture(t, { settings });
+  const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-settings-key-'));
+  t.after(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+  const settingsKeyFile = path.join(keyDir, 'key');
+  fs.writeFileSync(settingsKeyFile, Buffer.alloc(32, 9), { mode: 0o600 });
+  const { origin, browser, host } = await fixture(t, { settings, settingsKeyFile });
   const response = await browser.request(origin, '/api/settings');
   const text = await response.text();
   assert.equal(response.status, 200);
   assert.doesNotMatch(text, /proxy-secret-123|apiKey|agentEnv/);
   assert.deepEqual(JSON.parse(text).proxy, { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true });
   assert.equal(JSON.parse(text).claudeAuth, 'env');
+
+  const internal = host.settings!.applyPatch({ maxParallel: 6 });
+  assert.equal(internal.proxy.enabled, true);
+  assert.equal(internal.unreadable, false);
+  const updatedResponse = await browser.request(origin, '/api/settings');
+  const updatedText = await updatedResponse.text();
+  const updated = JSON.parse(updatedText) as Record<string, unknown>;
+  assert.equal(updated.maxParallel, 6);
+  assert.deepEqual(updated.proxy, { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true });
+  assert.equal('unreadable' in updated, false);
+  assert.doesNotMatch(updatedText, /proxy-secret-123|apiKey|agentEnv/);
 });
 
 test('мост: секреты редактируются в результате, ошибке и событии', linux, async (t) => {
