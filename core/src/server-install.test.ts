@@ -303,12 +303,12 @@ async function waitForPlan(browser: Browser, origin: string, route: string): Pro
 
 test('собранная служба: глубокая ссылка через вход и выход', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const stand = makeServerStand(t);
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const port = await freePort();
   const config = JSON.parse(fs.readFileSync(stand.configFile, 'utf8')) as ServerConfig;
   config.port = port;
   fs.writeFileSync(stand.configFile, JSON.stringify(config), { mode: 0o600 });
   const origin = await startBuiltService(t, stand.configFile, port);
+  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   const owner = new Browser();
   assert.equal((await owner.login(origin)).status, 303);
@@ -350,7 +350,6 @@ test('собранная служба: глубокая ссылка через 
 
 test('истёкший вход возвращает к тому же прогону', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const stand = makeServerStand(t);
-  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const config = loadServerConfig(stand.configFile);
   let currentTime = Date.now();
   const host = await startHost({
@@ -362,6 +361,7 @@ test('истёкший вход возвращает к тому же прого
   });
   t.after(() => host.close());
   const origin = await listen(t, createServerApp(config, host, { now: () => currentTime }));
+  t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   const browser = new Browser();
   const login = await browser.login(origin);
