@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { claudeEnv } from './agents/claude.js';
 import { buildAgentEnv, loadServerConfig } from './server/config.js';
 import type { ServerConfig } from './server/config.js';
@@ -312,7 +313,7 @@ async function startServerStand<T>(
     const value = await initialize(stand);
     return { stand, value };
   } finally {
-    t.after(() => fs.rmSync(path.dirname(stand.dataDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    t.after(() => removeTree(path.dirname(stand.dataDir)));
   }
 }
 

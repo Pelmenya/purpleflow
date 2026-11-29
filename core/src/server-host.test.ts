@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { removeTree } from './cleanup-testkit.test.js';
 import { emptyUsage } from './agents/common.js';
 import { startHost, type Host, type HostSnapshot, type StartHostOptions } from './server/host.js';
 import { RunStore } from './store.js';
@@ -172,7 +173,7 @@ function save(store: RunStore, projectPath: string, over: Partial<RunFile> = {})
 
 function setup(t: { after: (fn: () => void | Promise<void>) => void }) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-server-host-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => removeTree(root));
   const project = path.join(root, 'project');
   const other = path.join(root, 'other');
   fs.mkdirSync(project);
