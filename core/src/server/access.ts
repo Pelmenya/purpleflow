@@ -263,11 +263,19 @@ export interface CallAdmission {
   readonly runFiles?: RunFilesAccess;
 }
 
-export function admitCallDetails(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallAdmission {
-  if (CORE_CALLS[method].access === 'projectOrRunFiles' && isRunFilesPath(context, args[0])) {
+function projectOrRunFiles(context: AccessContext, args: unknown[]): CallAdmission {
+  if (typeof args[0] === 'string' && context.allowProject(args[0])) {
+    return { scope: [canonicalProject(context, args[0])] };
+  }
+  if (isRunFilesPath(context, args[0])) {
     const runFiles = admitRunFiles(context, args);
     return { scope: [runFiles.projectPath], runFiles };
   }
+  return { scope: [canonicalProject(context, args[0])] };
+}
+
+export function admitCallDetails(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallAdmission {
+  if (CORE_CALLS[method].access === 'projectOrRunFiles') return projectOrRunFiles(context, args);
   return { scope: admitCall(context, method, args) };
 }
 
@@ -286,7 +294,7 @@ export function admitCall(context: AccessContext, method: keyof CoreApi, args: u
     case 'project':
       return [canonicalProject(context, args[0])];
     case 'projectOrRunFiles':
-      return isRunFilesPath(context, args[0]) ? [admitRunFiles(context, args).projectPath] : [canonicalProject(context, args[0])];
+      return projectOrRunFiles(context, args).scope;
     case 'optionalProject':
       return args[0] === undefined ? 'owner' : [canonicalProject(context, args[0])];
     case 'command':
