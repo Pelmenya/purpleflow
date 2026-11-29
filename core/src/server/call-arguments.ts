@@ -16,8 +16,7 @@ const RUN_ACTIONS = {
   'run.restore': { runId: 'string' },
 } as const;
 
-const CHAT_OPTIONS = {
-  projectPath: 'string',
+const CHAT_SETTINGS = {
   agent: 'agent',
   model: 'string',
   effort: 'string',
@@ -25,7 +24,8 @@ const CHAT_OPTIONS = {
   fullAccess: 'boolean',
   dirs: 'strings',
 } as const;
-const CHAT_PATCH = { title: 'string', ...CHAT_OPTIONS } as const;
+const CHAT_OPTIONS = { projectPath: 'string', ...CHAT_SETTINGS } as const;
+const CHAT_PATCH = { title: 'string', ...CHAT_SETTINGS } as const;
 const MCP_TOOL = { server: 'nonEmptyString', tool: 'nonEmptyString', always: 'boolean' } as const;
 type Field = 'string' | 'nonEmptyString' | 'boolean' | 'agent' | 'strings';
 

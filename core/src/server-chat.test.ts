@@ -479,6 +479,7 @@ test('чат: мост отклоняет неверные аргументы д
     ['updateChat', [own.id, { fullAccess: 'false' }]],
     ['updateChat', [own.id, { edits: 0 }]],
     ['updateChat', [own.id, { dirs: [null] }]],
+    ['updateChat', [own.id, { projectPath }]],
     ['updateChat', [own.id, { extra: undefined }]],
     ['updateChat', [own.id, {}, undefined]],
     ['grantChatFullAccess', [own.id, undefined]],
