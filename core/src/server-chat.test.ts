@@ -3,17 +3,23 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { AgyOptions } from './agents/agy.js';
+import { emptyUsage, type AgentRunOptions } from './agents/common.js';
 import { ShuttingDownError } from './kernel.js';
 import { loadServerConfig } from './server/config.js';
 import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
+  coreValue,
   listen,
   makeRepo,
   makeServerStand,
+  postCore,
+  readCore,
   serverTestsSkip,
   spawnService,
   startTestHost,
@@ -527,4 +533,223 @@ test('чат: мост отклоняет неверные аргументы д
   for (const requestId of requestIds) {
     assert.equal(fs.existsSync(path.join(fixture.dataDir, 'server', 'calls', requestId)), false);
   }
+});
+
+async function bridgeFixture(t: TestContext, opts: NonNullable<Parameters<typeof startTestHost>[0]> = {}) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-chat-bridge-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const toolPaths: Record<string, string> = {};
+  for (const agent of ['claude', 'codex', 'opencode', 'agy']) {
+    toolPaths[agent] = path.join(bin, agent);
+    fs.writeFileSync(toolPaths[agent], `#!/bin/sh\necho "${agent} 1.0.0"\n`, { mode: 0o755 });
+  }
+  const stand = await startTestHost({
+    ...opts,
+    settings: opts.settings ?? {
+      toolPaths,
+      enabledAgents: ['claude', 'codex', 'opencode', 'agy'],
+      proxy: { baseUrl: '', apiKey: '' },
+      models: { planner: '', executor: '', reviewer: '' },
+      agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },
+      agentTimeoutMin: 5,
+      testTimeoutMin: 2,
+      maxParallel: 2,
+    },
+  });
+  t.after(stand.close);
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, stand.settings), stand.host));
+  const browser = new Browser();
+  assert.equal((await browser.login(origin)).status, 303);
+  return { ...stand, origin, browser };
+}
+
+type CodexCall = AgentRunOptions & {
+  sandbox: string;
+  resumeThread?: string;
+  mcpApprove?: { server: string; tool: string }[];
+};
+
+test('чат через мост: режимы codex, пустые значения и история второго клиента', chatTest, async (t) => {
+  const calls: CodexCall[] = [];
+  const codex = async (o: CodexCall) => {
+    calls.push(o);
+    o.onSession?.(`thread-${calls.length}`);
+    o.onStep?.({ kind: 'text', text: `Ответ ${calls.length}` });
+    return { ok: true, text: `Ответ ${calls.length}`, usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { codex: codex as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    {
+      projectPath: fixture.project.path,
+      agent: 'codex',
+      model: '',
+      effort: '',
+      edits: false,
+      fullAccess: false,
+      dirs: [],
+    },
+  ]);
+  assert.equal(chat.edits, false);
+  assert.equal(chat.fullAccess, undefined);
+  assert.equal(chat.effort, undefined);
+  assert.equal(chat.dirs, undefined);
+  const readChat = async (browser: Browser) => (await coreValue<ChatView | null>(browser, fixture.origin, 'getChat', [chat.id]))!;
+  const idle = async (browser = fixture.browser) =>
+    until(readChat.bind(null, browser), (view) => !view.busy && !view.chat.messages.some((message) => message.pending));
+
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Прочитай проект']);
+  await idle();
+  assert.equal(calls[0]!.sandbox, 'read-only');
+
+  const edits = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'updateChat', [
+    chat.id,
+    { edits: true, fullAccess: false, title: undefined },
+  ]);
+  assert.equal(edits.edits, true);
+  assert.equal(edits.fullAccess, undefined);
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Внеси правку']);
+  await idle();
+  assert.equal(calls[1]!.sandbox, 'workspace-write');
+
+  const grantBody = { args: [chat.id], requestId: crypto.randomUUID() };
+  const grantedResponse = await postCore(fixture.browser, fixture.origin, 'grantChatFullAccess', grantBody);
+  assert.equal(grantedResponse.status, 200);
+  const grantedReply = await readCore(grantedResponse);
+  assert.equal(grantedReply.ok, true);
+  const granted = await idle();
+  assert.equal(granted.chat.fullAccess, true);
+  assert.equal(calls[2]!.sandbox, 'danger-full-access');
+  assert.equal(calls[2]!.resumeThread, undefined);
+  assert.match(calls[2]!.prompt, /Включил полный доступ/);
+  const repeatedGrant = await postCore(fixture.browser, fixture.origin, 'grantChatFullAccess', grantBody);
+  assert.deepEqual(await readCore(repeatedGrant), grantedReply);
+  assert.equal(calls.length, 3);
+
+  const reset = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'updateChat', [
+    chat.id,
+    { fullAccess: false, model: '', effort: '', dirs: [] },
+  ]);
+  assert.equal(reset.fullAccess, undefined);
+  assert.equal(reset.model, '');
+  assert.equal(reset.effort, undefined);
+  assert.equal(reset.dirs, undefined);
+
+  const secondClient = new Browser();
+  assert.equal((await secondClient.login(fixture.origin)).status, 303);
+  const secondView = await idle(secondClient);
+  assert.deepEqual(secondView.chat.messages, granted.chat.messages);
+  assert.deepEqual(
+    secondView.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+    ['Прочитай проект', 'Внеси правку', 'Включил полный доступ — повтори то, что не пустила песочница.'],
+  );
+});
+
+test('чат через мост: MCP разрешается на ход или на чат без повторного эффекта', chatTest, async (t) => {
+  const calls: CodexCall[] = [];
+  const codex = async (o: CodexCall) => {
+    calls.push(o);
+    return { ok: true, text: 'Готово', usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { codex: codex as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'codex' },
+  ]);
+  const idle = () =>
+    until(
+      async () => (await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]))!,
+      (view) => !view.busy && !view.chat.messages.some((message) => message.pending),
+    );
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Статус']);
+  await idle();
+  assert.deepEqual(calls[0]!.mcpApprove, []);
+
+  const onceBody = {
+    args: [chat.id, { server: 'cognify', tool: 'cognify_status', always: false }],
+    requestId: crypto.randomUUID(),
+  };
+  const onceResponse = await postCore(fixture.browser, fixture.origin, 'allowChatMcp', onceBody);
+  const onceReply = await readCore(onceResponse);
+  assert.equal(onceReply.ok, true);
+  await idle();
+  assert.deepEqual(calls[1]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  assert.deepEqual((await fixture.core.getChat(chat.id))!.chat.mcpAllow, undefined);
+  const repeatedOnce = await postCore(fixture.browser, fixture.origin, 'allowChatMcp', onceBody);
+  assert.deepEqual(await readCore(repeatedOnce), onceReply);
+  assert.equal(calls.length, 2);
+
+  await coreValue<void>(fixture.browser, fixture.origin, 'allowChatMcp', [
+    chat.id,
+    { server: 'cognify', tool: 'cognify_status', always: true },
+  ]);
+  await idle();
+  assert.deepEqual(calls[2]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Ещё раз']);
+  await idle();
+  assert.deepEqual(calls[3]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  assert.deepEqual((await fixture.core.getChat(chat.id))!.chat.mcpAllow, [{ server: 'cognify', tool: 'cognify_status' }]);
+});
+
+test('чат через мост: Agy ждёт разрешение активного хода и повтор не отвечает дважды', chatTest, async (t) => {
+  const answers: string[] = [];
+  let calls = 0;
+  const agy = async (o: AgyOptions) => {
+    calls++;
+    const answer = await o.askPermission!({
+      id: 'permission-1',
+      text: 'Bash git push',
+      detail: 'git push',
+      reason: 'git-операции доступны только с полным доступом',
+    });
+    answers.push(answer);
+    if (answer === 'always') o.onAllow?.('command:git push');
+    return { ok: true, text: 'Готово', usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { agy: agy as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'agy', edits: true },
+  ]);
+  const other = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'agy', edits: true },
+  ]);
+  const sending = coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Отправь ветку']);
+  const permission = await until(
+    async () => {
+      const view = await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]);
+      return view?.chat.messages.at(-1)?.parts?.find((part) => part.kind === 'permission');
+    },
+    (part) => part?.kind === 'permission' && part.state === 'pending',
+  );
+  assert.equal(permission?.kind, 'permission');
+  if (permission?.kind === 'permission') assert.equal(permission.id, 'permission-1');
+
+  for (const [id, requestId] of [
+    [other.id, 'permission-1'],
+    [chat.id, 'stale-permission'],
+  ]) {
+    const response = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', [id, requestId, 'once']);
+    const reply = await readCore(response);
+    assert.equal(reply.ok, false);
+    if (!reply.ok) assert.match(reply.error.message, /не ждёт ответа/);
+  }
+  assert.deepEqual(answers, []);
+
+  const answerBody = { args: [chat.id, 'permission-1', 'always'], requestId: crypto.randomUUID() };
+  const answerResponse = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', answerBody);
+  const answerReply = await readCore(answerResponse);
+  assert.equal(answerReply.ok, true);
+  await sending;
+  assert.deepEqual(answers, ['always']);
+  assert.equal(calls, 1);
+  const repeatedAnswer = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', answerBody);
+  assert.deepEqual(await readCore(repeatedAnswer), answerReply);
+  assert.deepEqual(answers, ['always']);
+
+  const staleResponse = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', [chat.id, 'permission-1', 'once']);
+  const staleReply = await readCore(staleResponse);
+  assert.equal(staleReply.ok, false);
+  assert.deepEqual(answers, ['always']);
+  const saved = await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]);
+  const savedPermission = saved?.chat.messages.at(-1)?.parts?.find((part) => part.kind === 'permission');
+  assert.equal(savedPermission?.kind, 'permission');
+  if (savedPermission?.kind === 'permission') assert.equal(savedPermission.state, 'always');
 });
