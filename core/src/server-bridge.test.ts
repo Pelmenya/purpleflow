@@ -958,13 +958,27 @@ test('мост: операции настроек проверяют конве�
     assert.equal((await postCoreRaw(browser, origin, 'settingsSet', body)).status, 400);
   }
   assert.equal((await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [], expectedWaitId: 'w1' })).status, 400);
-  assert.equal((await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [], requestId: crypto.randomUUID() })).status, 400);
+  assert.equal(
+    (await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [], requestId: crypto.randomUUID() })).status,
+    400,
+  );
   assert.equal((await postCoreRaw(browser, origin, 'settingsSet', { args: [], requestId: crypto.randomUUID() })).status, 400);
   assert.equal(
-    (await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() }, { Origin: 'https://foreign.example' })).status,
+    (
+      await postCoreRaw(
+        browser,
+        origin,
+        'settingsSet',
+        { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() },
+        { Origin: 'https://foreign.example' },
+      )
+    ).status,
     403,
   );
-  assert.equal((await postCoreRaw(new Browser(), origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() })).status, 401);
+  assert.equal(
+    (await postCoreRaw(new Browser(), origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() })).status,
+    401,
+  );
 
   for (const requestIdValue of [undefined, 'не-uuid']) {
     const direct = await host.callCore('settingsSet', [{ maxParallel: 3 }], { requestId: requestIdValue });
@@ -1038,7 +1052,10 @@ test('мост: недоступный ключ настроек даёт сох
   const snapshot = fs.readFileSync(snapshotFile);
   fs.rmSync(settingsKeyFile);
 
-  assert.deepEqual(await decode(await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [] })), { ok: true, result: false });
+  assert.deepEqual(await decode(await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [] })), {
+    ok: true,
+    result: false,
+  });
   const requestId = crypto.randomUUID();
   const body = { args: [{ maxParallel: 7 }], requestId };
   const unavailable = await postCoreRaw(browser, origin, 'settingsSet', body);
@@ -1067,7 +1084,10 @@ test('мост: недоступный ключ настроек даёт сох
 test('мост: закрытие настроек до эффекта оставляет pending и прежний снимок', linux, async (t) => {
   const settingsKeyFile = makeSettingsKey(t);
   const first = await fixture(t, { settingsKeyFile });
-  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 5 }], requestId: crypto.randomUUID() });
+  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', {
+    args: [{ maxParallel: 5 }],
+    requestId: crypto.randomUUID(),
+  });
   assert.equal(initial.status, 200);
   const snapshotFile = path.join(first.dataDir, 'server', 'settings.enc');
   const snapshot = fs.readFileSync(snapshotFile);
@@ -1138,7 +1158,10 @@ test('мост: закрытие после снимка настроек ждё
 test('мост: отказ done после снимка настроек запрещает повторную запись', linux, async (t) => {
   const settingsKeyFile = makeSettingsKey(t);
   const first = await fixture(t, { settingsKeyFile });
-  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 5 }], requestId: crypto.randomUUID() });
+  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', {
+    args: [{ maxParallel: 5 }],
+    requestId: crypto.randomUUID(),
+  });
   assert.equal(initial.status, 200);
   const requestId = crypto.randomUUID();
   const body = { args: [{ maxParallel: 7 }], requestId };
