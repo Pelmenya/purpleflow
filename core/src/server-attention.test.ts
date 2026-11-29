@@ -117,23 +117,28 @@ test('intent: ожидание и остановка из полей прого�
   assert.equal(attentionIntent(runFixture({ next: 'limit', stuck: { items: [] } }))?.reasonCode, 'limit_loop');
   assert.equal(attentionIntent(runFixture({ next: 'limit' }))?.reasonCode, 'limit_attempts');
   assert.equal(attentionIntent(runFixture({ waitDecided: true })), null);
-  assert.equal(attentionIntent(runFixture({ autopilot: true })), null);
   assert.equal(attentionIntent(runFixture({ waitId: undefined })), null);
+  assert.equal(attentionIntent(runFixture({ autopilot: true, waitNeedsHuman: false })), null);
+  assert.equal(attentionIntent(runFixture({ autopilot: true, waitNeedsHuman: true }))?.key, 'wait:run:w');
+  assert.equal(attentionIntent(runFixture({ autopilot: true }))?.key, 'wait:run:w');
 
-  assert.deepEqual(
-    attentionIntent(
-      runFixture({
-        status: 'stopped',
-        stop: { reason: 'checks_red', id: 's', at: new Date().toISOString() },
-      }),
-    ),
-    { key: 'stopped:run:s', runId: 'run', kind: 'stopped', reasonCode: 'checks_red' },
-  );
-  for (const reason of ['stage_failed', 'start_failed', 'plan_invalid', 'no_checks', 'checks_red'] as const) {
-    assert.equal(attentionIntent(runFixture({ status: 'stopped', stop: { reason, id: 's', at: 'now' } }))?.kind, 'stopped');
-  }
-  for (const reason of ['user_stop', 'paused', 'unqueued', 'limit_stop'] as const) {
-    assert.equal(attentionIntent(runFixture({ status: 'stopped', stop: { reason, id: 's', at: 'now' } })), null);
+  for (const autopilot of [false, true]) {
+    assert.deepEqual(
+      attentionIntent(
+        runFixture({
+          autopilot,
+          status: 'stopped',
+          stop: { reason: 'checks_red', id: 's', at: new Date().toISOString() },
+        }),
+      ),
+      { key: 'stopped:run:s', runId: 'run', kind: 'stopped', reasonCode: 'checks_red' },
+    );
+    for (const reason of ['stage_failed', 'start_failed', 'plan_invalid', 'no_checks', 'checks_red'] as const) {
+      assert.equal(attentionIntent(runFixture({ autopilot, status: 'stopped', stop: { reason, id: 's', at: 'now' } }))?.kind, 'stopped');
+    }
+    for (const reason of ['user_stop', 'paused', 'unqueued', 'limit_stop'] as const) {
+      assert.equal(attentionIntent(runFixture({ autopilot, status: 'stopped', stop: { reason, id: 's', at: 'now' } })), null);
+    }
   }
   assert.equal(attentionIntent(runFixture({ status: 'stopped', stop: undefined })), null);
   assert.equal(attentionIntent(runFixture({ status: 'finished' })), null);
@@ -242,6 +247,23 @@ test('хост: intent неудачного старта и ожидания, ч
   assert.equal(events.at(-1)?.intent?.key, `wait:${own.id}:new-wait`);
   fixture.core.kernel.save({ ...own, waitId: 'new-wait', waitDecided: true });
   assert.deepEqual(events.at(-1), { runId: own.id, intent: null });
+
+  const automatic = waitingRunFixture(fixture.dataDir, fixture.project.path, {
+    next: 'gate1',
+    waitId: 'auto-wait',
+    autopilot: true,
+    waitNeedsHuman: false,
+  });
+  fixture.core.kernel.save(automatic);
+  fixture.core.kernel.save(automatic);
+  assert.equal(events.some(({ runId }) => runId === automatic.id), false);
+  fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true });
+  fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true });
+  assert.deepEqual(events.filter(({ runId }) => runId === automatic.id), [
+    { runId: automatic.id, intent: { key: `wait:${automatic.id}:auto-wait`, runId: automatic.id, kind: 'wait', reasonCode: 'gate1' } },
+  ]);
+  fixture.core.kernel.save({ ...automatic, waitNeedsHuman: true, waitDecided: true });
+  assert.deepEqual(events.at(-1), { runId: automatic.id, intent: null });
 
   unsubscribe();
   unsubscribe();

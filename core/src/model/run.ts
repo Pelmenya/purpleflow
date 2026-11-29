@@ -318,6 +318,8 @@ export interface RunFile {
   waitId?: string;
   /** По текущей версии ожидания уже принято решение. */
   waitDecided?: true;
+  /** Для этой версии нужен человек; false — назначена автоматическая попытка. */
+  waitNeedsHuman?: boolean;
   /** Вопрос человеку или причина остановки. */
   message?: string;
   stop?: StopRecord;

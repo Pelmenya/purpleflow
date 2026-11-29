@@ -59,8 +59,11 @@ export async function recover(k: Kernel): Promise<void> {
     }
     if ((s.status === 'waiting' || s.status === 'stopped') && isGate(s.next)) {
       const waiting = k.store.load(s.id);
-      if (waiting && !waiting.waitId) {
-        waiting.waitId = crypto.randomUUID();
+      if (
+        waiting &&
+        (!waiting.waitId || (waiting.status === 'waiting' && !waiting.waitDecided && waiting.waitNeedsHuman !== true))
+      ) {
+        waiting.waitId ??= crypto.randomUUID();
         if (
           waiting.status === 'stopped' &&
           waiting.next === 'limit' &&
@@ -69,6 +72,7 @@ export async function recover(k: Kernel): Promise<void> {
           waiting.gates.at(-1)?.decision === 'cancel'
         )
           waiting.waitDecided = true;
+        if (waiting.status === 'waiting' && !waiting.waitDecided) waiting.waitNeedsHuman = true;
         k.save(waiting);
       }
     }
