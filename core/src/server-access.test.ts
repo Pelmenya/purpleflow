@@ -8,6 +8,7 @@ import { waitingRunFixture } from './server-testkit.test.js';
 import {
   AccessError,
   admitCall,
+  admitCallDetails,
   admitEvent,
   admitRunFiles,
   createAccessContext,
@@ -117,6 +118,33 @@ test('допуск: файлы читаются из актуальной раб
   context.store.save({ ...own, workspacePending: false, worktreeRemoved: false, workspace: 'branch' });
   denied(() => admitCall(context, 'listChatFiles', [worktree]));
   assert.equal(load.mock.callCount(), 0);
+});
+
+test('допуск: проект внутри worktrees сохраняет обычный доступ к файлам', (t) => {
+  const { dataDir } = fixture(t);
+  const direct = path.join(dataDir, 'worktrees', 'direct-project');
+  const nested = path.join(dataDir, 'worktrees', 'group', 'nested-project');
+  const sibling = path.join(dataDir, 'worktrees', 'foreign-project');
+  for (const projectPath of [direct, nested, sibling]) {
+    fs.mkdirSync(projectPath, { recursive: true });
+    fs.writeFileSync(path.join(projectPath, 'file.txt'), 'файл');
+  }
+  const context = createAccessContext({ dataDir, allowProject: (candidate) => candidate === direct || candidate === nested });
+
+  for (const projectPath of [direct, nested]) {
+    for (const method of ['listChatFiles', 'readChatFile'] as const) {
+      const args = method === 'listChatFiles' ? [projectPath] : [projectPath, 'file.txt'];
+      assert.deepEqual(admitCall(context, method, args), [projectPath]);
+      const admission = admitCallDetails(context, method, args);
+      assert.deepEqual(admission.scope, [projectPath]);
+      assert.equal(admission.runFiles, undefined);
+    }
+  }
+  for (const method of ['listChatFiles', 'readChatFile'] as const) {
+    const args = method === 'listChatFiles' ? [sibling] : [sibling, 'file.txt'];
+    denied(() => admitCall(context, method, args));
+    denied(() => admitCallDetails(context, method, args));
+  }
 });
 
 test('допуск: фильтр файлов канонизирует путь один раз и отбрасывает недопустимые записи', (t) => {

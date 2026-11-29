@@ -802,6 +802,23 @@ test('мост: вызов ядра, одинаковый forbidden, неизв�
   assert.equal(calls, 1);
 });
 
+test('мост: проект внутри worktrees читается без записи прогона', linux, async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-data-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const projectPath = path.join(dataDir, 'worktrees', 'saved-project');
+  fs.mkdirSync(projectPath, { recursive: true });
+  fs.writeFileSync(path.join(projectPath, 'visible.txt'), 'файл проекта');
+  const { host, close } = await startTestHost({ dataDir, project: { path: projectPath } });
+  t.after(close);
+
+  const listed = await host.callCore('listChatFiles', [projectPath]);
+  assert.equal(listed.status, 200);
+  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
+  const read = await host.callCore('readChatFile', [projectPath, 'visible.txt']);
+  assert.equal(read.status, 200);
+  assert.equal(read.reply.ok && (read.reply.result as { text: string }).text, 'файл проекта');
+});
+
 test('мост: файлы worktree читаются без расширения проектного допуска', linux, async (t) => {
   const { host, core, dataDir, project } = await fixture(t);
   const worktree = path.join(dataDir, 'worktrees', 'project-files');
