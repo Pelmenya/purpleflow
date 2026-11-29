@@ -4,6 +4,7 @@ import type { CoreApi } from '../model/api.js';
 import type { ChatFile } from '../model/chat.js';
 import type { CoreCommand, CoreEvent } from '../model/protocol.js';
 import type { RunFile } from '../model/run.js';
+import { isInside } from '../files.js';
 import { RunStore } from '../store.js';
 import { CORE_CALLS } from './call-registry.js';
 
@@ -112,6 +113,102 @@ function canonicalProject(context: AccessContext, value: unknown): string {
   }
 }
 
+export interface RunFilesAccess {
+  readonly root: string;
+  readonly runId: string;
+  readonly projectPath: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+export function isRunFilesPath(context: AccessContext, value: unknown): boolean {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+  const worktrees = path.normalize(context.store.worktreesDir());
+  const candidate = path.normalize(value);
+  return candidate === worktrees || isInside(worktrees, candidate);
+}
+
+export function admitRunFiles(context: AccessContext, args: unknown[]): RunFilesAccess {
+  try {
+    const value = args[0];
+    if (typeof value !== 'string' || !path.isAbsolute(value) || !isRunFilesPath(context, value)) forbidden();
+    const requested = path.normalize(value as string);
+    const worktrees = path.normalize(context.store.worktreesDir());
+    if (path.dirname(requested) !== worktrees) forbidden();
+
+    let found: RunFile | undefined;
+    for (const summary of context.store.list()) {
+      const run = context.store.load(summary.id);
+      if (!run) continue;
+      const root = run.root?.dir ?? run.worktreePath;
+      if (typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested) {
+        found = run;
+        break;
+      }
+    }
+    if (!found || found.workspace !== 'worktree' || found.workspacePending || found.worktreeRemoved) forbidden();
+    const projectPath = canonicalProject(context, found.projectPath);
+
+    const realDataDir = fs.realpathSync(context.dataDir);
+    const realWorktrees = fs.realpathSync(worktrees);
+    if (realWorktrees !== path.join(realDataDir, 'worktrees')) forbidden();
+    const rootStat = fs.lstatSync(requested);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) forbidden();
+    const root = fs.realpathSync(requested);
+    if (root !== requested) forbidden();
+    const stat = fs.statSync(root);
+    if (!stat.isDirectory() || stat.dev !== rootStat.dev || stat.ino !== rootStat.ino) forbidden();
+    return { root, runId: found.id, projectPath, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (error instanceof AccessError) throw error;
+    forbidden();
+  }
+}
+
+export function sameRunFilesAccess(left: RunFilesAccess, right: RunFilesAccess): boolean {
+  return (
+    left.root === right.root &&
+    left.runId === right.runId &&
+    left.projectPath === right.projectPath &&
+    left.dev === right.dev &&
+    left.ino === right.ino
+  );
+}
+
+export function checkRunFilePath(access: RunFilesAccess, value: unknown): void {
+  if (
+    typeof value !== 'string' ||
+    !value ||
+    path.isAbsolute(value) ||
+    value.split(path.sep).some((component) => !component || component === '.' || component === '..')
+  )
+    forbidden();
+  const candidate = path.resolve(access.root, value as string);
+  if (!isInside(access.root, candidate)) forbidden();
+  if (!fs.existsSync(candidate)) return;
+  try {
+    const real = fs.realpathSync(candidate);
+    if (!isInside(access.root, real)) forbidden();
+  } catch (error) {
+    if (error instanceof AccessError) throw error;
+    forbidden();
+  }
+}
+
+export function filterRunFileList(access: RunFilesAccess, result: unknown): unknown {
+  if (!Array.isArray(result)) return [];
+  return result.filter((value): value is string => {
+    if (typeof value !== 'string') return false;
+    try {
+      checkRunFilePath(access, value);
+      const real = fs.realpathSync(path.resolve(access.root, value));
+      return isInside(access.root, real) && fs.statSync(real).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
 function admitCommand(context: AccessContext, value: unknown): CallScope {
   if (!value || typeof value !== 'object') forbidden();
   const command = value as CoreCommand;
@@ -154,6 +251,8 @@ export function admitCall(context: AccessContext, method: keyof CoreApi, args: u
     }
     case 'project':
       return [canonicalProject(context, args[0])];
+    case 'projectOrRunFiles':
+      return isRunFilesPath(context, args[0]) ? [admitRunFiles(context, args).projectPath] : [canonicalProject(context, args[0])];
     case 'optionalProject':
       return args[0] === undefined ? 'owner' : [canonicalProject(context, args[0])];
     case 'command':

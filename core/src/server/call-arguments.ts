@@ -85,6 +85,17 @@ function managerImages(value: unknown): void {
 }
 
 export function validateCoreArgs(method: keyof CoreApi, args: unknown[]): void {
+  if (method === 'listChatFiles') {
+    argsLength(args, 1);
+    nonEmptyString(args[0]);
+    return;
+  }
+  if (method === 'readChatFile') {
+    argsLength(args, 2);
+    nonEmptyString(args[0]);
+    nonEmptyString(args[1]);
+    return;
+  }
   if (method === 'getPrStatus' || method === 'getPrDetails') {
     if (args.length !== 1 || typeof args[0] !== 'string') invalid();
     return;

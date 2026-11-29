@@ -12,7 +12,20 @@ import type { CoreOptions, Listener } from '../runtime.js';
 import { isGate } from '../stage-info.js';
 import { RunStore, writeAtomic } from '../store.js';
 import type { ChangeDocs, ChatFile, ChatSummary, CoreSettings, DiffFile, GateId, RunFile, RunStatus, StageId } from '../types.js';
-import { AccessError, admitCall, admitEvent, admitScope, createAccessContext, filterResult, redactSecrets } from './access.js';
+import {
+  AccessError,
+  admitCall,
+  admitEvent,
+  admitRunFiles,
+  admitScope,
+  checkRunFilePath,
+  createAccessContext,
+  filterResult,
+  filterRunFileList,
+  isRunFilesPath,
+  redactSecrets,
+  sameRunFilesAccess,
+} from './access.js';
 import { attentionIntent, type AttentionIntent } from './attention.js';
 import { InvalidCallArguments, validateCoreArgs } from './call-arguments.js';
 import { CallLedgerReadError, isValidRequestId, openCallLedger } from './call-ledger.js';
@@ -422,10 +435,20 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return redactSecrets({ runId: command.runId }, secrets);
         }
       }
+      const runFiles =
+        (method === 'listChatFiles' || method === 'readChatFile') && isRunFilesPath(access, args[0])
+          ? admitRunFiles(access, args)
+          : undefined;
       const call = async (): Promise<unknown> => {
         const target: unknown = Reflect.get(runningCore, method);
         if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
+        if (runFiles && method === 'readChatFile') checkRunFilePath(runFiles, args[1]);
         const result = await Reflect.apply(target, runningCore, args);
+        if (runFiles && method === 'listChatFiles') {
+          const current = admitRunFiles(access, args);
+          if (!sameRunFilesAccess(runFiles, current)) throw new AccessError('forbidden');
+          return redactSecrets(filterRunFileList(current, result), secrets);
+        }
         return redactSecrets(filterResult(access, method, result), secrets);
       };
       const command = method === 'dispatch' ? (args[0] as CoreCommand | undefined) : undefined;
@@ -520,6 +543,9 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
         if (hostClosing) throw new ShuttingDownError();
         const requestId = meta?.requestId;
         const expectedWaitId = meta?.expectedWaitId;
+        if ((method === 'listChatFiles' || method === 'readChatFile') && requestId) {
+          return Promise.resolve(coreError(400, 'invalid', 'Чтение не принимает идентификатор запроса'));
+        }
         if (method === 'settingsSet' && !isValidRequestId(requestId)) {
           return Promise.resolve(coreError(400, 'invalid', 'Некорректный идентификатор запроса'));
         }

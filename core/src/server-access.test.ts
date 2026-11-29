@@ -68,6 +68,45 @@ test('допуск: чужие прогоны, чаты, проекты и ко�
   denied(() => admitCall(context, 'dispatch', [{ type: 'gate.approve', runId: foreignRun.id }]));
 });
 
+test('допуск: файлы читаются из актуальной рабочей копии и общей папки прогона', (t) => {
+  const { dataDir, allowed, foreign, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'allowed-change');
+  const shared = path.join(context.store.worktreesDir(), 'shared-change');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.mkdirSync(path.join(shared, 'main'), { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'файл');
+  const own = waitingRunFixture(dataDir, allowed, { id: 'own-files', next: 'gate1', worktreePath: worktree });
+  waitingRunFixture(dataDir, allowed, {
+    id: 'shared-files',
+    next: 'gate1',
+    worktreePath: path.join(shared, 'main'),
+    root: { path: allowed, dir: shared, main: 'main' },
+  });
+  const foreignWorktree = path.join(context.store.worktreesDir(), 'foreign-change');
+  fs.mkdirSync(foreignWorktree);
+  waitingRunFixture(dataDir, foreign, { id: 'foreign-files', next: 'gate1', worktreePath: foreignWorktree });
+
+  assert.deepEqual(admitCall(context, 'listChatFiles', [worktree]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [worktree, 'file.txt']), [allowed]);
+  assert.deepEqual(admitCall(context, 'listChatFiles', [shared]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [shared, 'main/file.txt']), [allowed]);
+  assert.deepEqual(admitCall(context, 'listChatFiles', [allowed]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [allowed, 'file.txt']), [allowed]);
+
+  denied(() => admitCall(context, 'listChatFiles', [foreignWorktree]));
+  denied(() => admitCall(context, 'readChatFile', [foreignWorktree, 'file.txt']));
+  denied(() => admitCall(context, 'listChatFiles', [path.join(context.store.worktreesDir(), 'unknown')]));
+  denied(() => admitCall(context, 'readChatFile', [path.join(shared, 'main'), 'file.txt']));
+  denied(() => admitCall(context, 'getProjectConfig', [own.worktreePath]));
+
+  context.store.save({ ...own, workspacePending: true });
+  denied(() => admitCall(context, 'listChatFiles', [worktree]));
+  context.store.save({ ...own, workspacePending: false, worktreeRemoved: true });
+  denied(() => admitCall(context, 'readChatFile', [worktree, 'file.txt']));
+  context.store.save({ ...own, workspacePending: false, worktreeRemoved: false, workspace: 'branch' });
+  denied(() => admitCall(context, 'listChatFiles', [worktree]));
+});
+
 test('допуск: списки оставляют только допущенные проекты и чаты без проекта', (t) => {
   const { allowed, foreign, context } = fixture(t);
   const ownRun = waitingRunFixture(context.dataDir, allowed, { id: 'own-run', next: 'gate1' });

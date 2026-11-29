@@ -1,7 +1,8 @@
 import type { CoreApi } from '../model/api.js';
 import type { CoreCommand } from '../model/protocol.js';
 
-export type Access = 'run' | 'chat' | 'project' | 'optionalProject' | 'command' | 'newChat' | 'list' | 'owner' | 'later';
+export type Access =
+  'run' | 'chat' | 'project' | 'projectOrRunFiles' | 'optionalProject' | 'command' | 'newChat' | 'list' | 'owner' | 'later';
 export type CallKind = 'read' | 'write';
 
 export interface CoreCall {
@@ -62,8 +63,8 @@ export const CORE_CALLS = {
   cleanWorkingCopy: { access: 'project', kind: 'write' },
   checkEnvironment: { access: 'project', kind: 'write' },
   projectStats: { access: 'project', kind: 'read' },
-  listChatFiles: { access: 'project', kind: 'read' },
-  readChatFile: { access: 'project', kind: 'read' },
+  listChatFiles: { access: 'projectOrRunFiles', kind: 'read' },
+  readChatFile: { access: 'projectOrRunFiles', kind: 'read' },
   getGitGraph: { access: 'project', kind: 'read' },
   getGitCommitDiff: { access: 'project', kind: 'read' },
   listChatSkills: { access: 'optionalProject', kind: 'read' },
