@@ -347,10 +347,10 @@ test('второй сетевой отказ и AbortError завершают в
   assert.equal(aborted.requests.length, 1);
 });
 
-function brokenBodyResponse(status: number): Response {
+function brokenBodyResponse(status: number, error: unknown = new TypeError('Обрыв тела')): Response {
   const response = new Response(null, { status });
   response.text = async () => {
-    throw new TypeError('Обрыв тела');
+    throw error;
   };
   return response;
 }
@@ -364,6 +364,10 @@ test('обрыв тела 200 повторяется, а обрыв тела HTT
   const failed = fixture(async () => brokenBodyResponse(503));
   await assert.rejects(failed.bridge.core.sendChat('c1', 't'), /Служба ответила 503/);
   assert.equal(failed.requests.length, 1);
+
+  const aborted = fixture(async () => brokenBodyResponse(503, new DOMException('Отменено', 'AbortError')));
+  await assert.rejects(aborted.bridge.core.sendChat('c1', 't'), /Служба ответила 503/);
+  assert.equal(aborted.requests.length, 1);
 });
 
 test('полностью прочитанный повреждённый ответ и сетевой отказ чтения не повторяются', async () => {
@@ -590,7 +594,7 @@ test('settings.set и encryptionAvailable используют реестр и �
   assert.equal(read.proxy.enabled, false);
   assert.equal(read.proxy.hasKey, true);
   assert.equal(read.proxy.codexBaseUrl, 'https://codex.example');
-  assert.equal(read.unreadable, true);
+  assert.equal(read.unreadable, false);
   const saved = await bridge.settings.set({ maxParallel: 4, userConfig: false });
   assert.deepEqual(saved, read);
   assert.equal(await bridge.settings.encryptionAvailable(), false);

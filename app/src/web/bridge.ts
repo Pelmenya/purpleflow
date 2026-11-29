@@ -40,7 +40,6 @@ type ServerSettings = Pick<
   | 'userConfig'
 > & {
   proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean; enabled?: boolean };
-  unreadable?: boolean;
 };
 
 function publicSettings(settings: ServerSettings): PublicSettings {
@@ -59,7 +58,7 @@ function publicSettings(settings: ServerSettings): PublicSettings {
     windowGlass: false,
     notify: false,
     sound: false,
-    unreadable: settings.unreadable ?? false,
+    unreadable: false,
     account: null,
   };
 }
@@ -252,6 +251,7 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
           text = await response.text();
         } catch (error) {
           if (controller?.signal.aborted) throw controller.signal.reason;
+          if (!response.ok) throw new ServiceError(response.status);
           if (isAbortError(error)) throw error;
           if (controller && response.ok) {
             if (attempt === 2) throw error;
