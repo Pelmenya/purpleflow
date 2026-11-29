@@ -7,3 +7,5 @@ docs/screenshots
 *.md
 e2e-results
 e2e-report
+docs/roadmap/mockups
+.claude/skills
