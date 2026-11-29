@@ -565,6 +565,71 @@ test('settings.get дополняет настройки службы брауз
   assert.equal(requests[0].init?.credentials, 'same-origin');
 });
 
+test('settings.set и encryptionAvailable используют реестр и общую проекцию настроек', async () => {
+  const server = {
+    toolPaths: {},
+    models: { planner: 'opus', executor: 'sonnet', reviewer: '' },
+    efforts: {},
+    agents: { planner: 'claude', executor: 'claude', reviewer: 'codex' },
+    enabledAgents: ['claude', 'codex'],
+    agentTimeoutMin: 10,
+    testTimeoutMin: 20,
+    maxParallel: 4,
+    claudeAuth: 'env',
+    userConfig: false,
+    proxy: { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true, enabled: false },
+    unreadable: true,
+  };
+  const { bridge, requests } = fixture(async (url) => {
+    if (url === '/api/settings') return jsonResponse(server);
+    if (url === '/api/core/settingsEncryptionAvailable') return devalueResponse({ ok: true, result: false });
+    return devalueResponse({ ok: true, result: server });
+  });
+
+  const read = await bridge.settings.get();
+  assert.equal(read.proxy.enabled, false);
+  assert.equal(read.proxy.hasKey, true);
+  assert.equal(read.proxy.codexBaseUrl, 'https://codex.example');
+  assert.equal(read.unreadable, true);
+  const saved = await bridge.settings.set({ maxParallel: 4, userConfig: false });
+  assert.deepEqual(saved, read);
+  assert.equal(await bridge.settings.encryptionAvailable(), false);
+
+  assert.equal(requests[1].url, '/api/core/settingsSet');
+  const body = parse(String(requests[1].init?.body)) as { args: unknown[]; requestId: string; expectedWaitId?: string };
+  assert.deepEqual(body.args, [{ maxParallel: 4, userConfig: false }]);
+  assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal('expectedWaitId' in body, false);
+  assert.equal(requests[2].url, '/api/core/settingsEncryptionAvailable');
+  assert.deepEqual(parse(String(requests[2].init?.body)), { args: [] });
+  assert.equal(WEB_BRIDGE_PLAN['settings.set'].kind, 'server');
+  assert.equal(WEB_BRIDGE_PLAN['settings.encryptionAvailable'].kind, 'server');
+});
+
+test('settings.set повторяет прежние байты и UUID после обрыва ответа', async () => {
+  const server = {
+    toolPaths: {},
+    models: { planner: '', executor: '', reviewer: '' },
+    efforts: {},
+    agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },
+    enabledAgents: ['claude'],
+    agentTimeoutMin: 10,
+    testTimeoutMin: 20,
+    maxParallel: 5,
+    claudeAuth: 'env',
+    userConfig: true,
+    proxy: { baseUrl: '', codexBaseUrl: '', hasKey: false, enabled: false },
+    unreadable: false,
+  };
+  const responses = [brokenBodyResponse(200), devalueResponse({ ok: true, result: server })];
+  const { bridge, requests } = fixture(async () => responses.shift()!);
+  const result = await bridge.settings.set({ maxParallel: 5 });
+  assert.equal(result.maxParallel, 5);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].init?.body, requests[1].init?.body);
+  assert.equal(parse(String(requests[0].init?.body)).requestId, parse(String(requests[1].init?.body)).requestId);
+});
+
 test('401 на settings.get ведёт на вход', async () => {
   const { bridge, assigned } = fixture(async () => new Response('Войдите', { status: 401 }));
   await assert.rejects(bridge.settings.get(), /Служба ответила 401/);

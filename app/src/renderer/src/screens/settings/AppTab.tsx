@@ -21,6 +21,7 @@ export function AppTab() {
           <button
             role="switch"
             aria-checked={s.windowGlass}
+            disabled={bridge.web === true}
             className={`switch ${s.windowGlass ? 'is-on' : ''}`}
             onClick={() => void saveSettings({ windowGlass: !s.windowGlass })}
           >
@@ -54,6 +55,7 @@ export function AppTab() {
               key={t.key}
               role="switch"
               aria-checked={s[t.key]}
+              disabled={bridge.web === true}
               className={`switch ${s[t.key] ? 'is-on' : ''}`}
               onClick={() => void saveSettings({ [t.key]: !s[t.key] })}
             >
@@ -88,6 +90,7 @@ export function AppTab() {
           <button
             role="switch"
             aria-checked={s.diagnostics}
+            disabled={bridge.web === true}
             className={`switch ${s.diagnostics ? 'is-on' : ''}`}
             onClick={() => void saveSettings({ diagnostics: !s.diagnostics })}
           >

@@ -44,13 +44,13 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-export async function startWebService(box: Sandbox): Promise<WebService> {
+export async function startWebService(box: Sandbox, opts: { webDir?: string; settingsKeyFile?: string } = {}): Promise<WebService> {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const secret = 'секрет веб-пробы';
   const secretFile = path.join(box.root, 'web-secret');
   fs.writeFileSync(secretFile, hashSecret(secret), { mode: 0o600 });
-  const saved = JSON.parse(fs.readFileSync(path.join(box.profile, 'settings.json'), 'utf8')) as CoreSettings;
+  const saved = JSON.parse(fs.readFileSync(path.join(box.profile, 'settings.json'), 'utf8')) as Partial<CoreSettings>;
   const config: ServerConfig = {
     dataDir: path.join(box.profile, 'data'),
     promptsDir: path.join(ROOT, 'core', 'prompts'),
@@ -58,15 +58,20 @@ export async function startWebService(box: Sandbox): Promise<WebService> {
     publicOrigin: origin,
     port,
     secretFile,
-    webDir: path.join(APP_DIR, 'out', 'web'),
+    settingsKeyFile: opts.settingsKeyFile,
+    webDir: opts.webDir ?? path.join(APP_DIR, 'out', 'web'),
     settings: {
-      ...DEFAULT_SETTINGS,
-      ...saved,
       toolPaths: { ...DEFAULT_SETTINGS.toolPaths, ...saved.toolPaths },
       proxy: { ...DEFAULT_SETTINGS.proxy, ...saved.proxy },
       models: { ...DEFAULT_SETTINGS.models, ...saved.models },
       efforts: { ...DEFAULT_SETTINGS.efforts, ...saved.efforts },
       agents: { ...DEFAULT_SETTINGS.agents, ...saved.agents },
+      enabledAgents: saved.enabledAgents ?? DEFAULT_SETTINGS.enabledAgents,
+      claudeAuth: saved.claudeAuth ?? DEFAULT_SETTINGS.claudeAuth,
+      userConfig: saved.userConfig ?? DEFAULT_SETTINGS.userConfig,
+      maxParallel: saved.maxParallel ?? DEFAULT_SETTINGS.maxParallel,
+      agentTimeoutMin: saved.agentTimeoutMin ?? DEFAULT_SETTINGS.agentTimeoutMin,
+      testTimeoutMin: saved.testTimeoutMin ?? DEFAULT_SETTINGS.testTimeoutMin,
     },
   };
 

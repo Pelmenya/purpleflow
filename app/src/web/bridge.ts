@@ -1,5 +1,5 @@
 import type { CoreApi, CoreCommand, CoreEvent } from '@purpleflow/core';
-import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind } from '@purpleflow/server-transport';
+import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind, type HostCall } from '@purpleflow/server-transport';
 import { parse, stringify } from 'devalue';
 import { coreMethodNames, type AccountResult, type PublicSettings, type PurpleFlowBridge } from '../shared/ipc';
 
@@ -38,7 +38,31 @@ type ServerSettings = Pick<
   | 'maxParallel'
   | 'claudeAuth'
   | 'userConfig'
-> & { proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean } };
+> & {
+  proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean; enabled?: boolean };
+  unreadable?: boolean;
+};
+
+function publicSettings(settings: ServerSettings): PublicSettings {
+  return {
+    ...settings,
+    proxy: {
+      baseUrl: settings.proxy.baseUrl,
+      codexBaseUrl: settings.proxy.codexBaseUrl ?? '',
+      hasKey: settings.proxy.hasKey,
+      enabled: settings.proxy.enabled ?? settings.proxy.hasKey,
+    },
+    onboarded: true,
+    authPrompted: true,
+    accountEnabled: false,
+    diagnostics: false,
+    windowGlass: false,
+    notify: false,
+    sound: false,
+    unreadable: settings.unreadable ?? false,
+    account: null,
+  };
+}
 
 const coreEventNames: Record<CoreEvent['type'], true> = {
   'stage.started': true,
@@ -156,13 +180,13 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     return source;
   }
 
-  function callKind(method: keyof CoreApi | 'runSnapshot', args: unknown[]): CallKind {
-    if (method === 'runSnapshot') return TRANSPORT_CALLS.runSnapshot.kind;
+  function callKind(method: HostCall | 'runSnapshot', args: unknown[]): CallKind {
     if (method === 'dispatch') {
       const type = (args[0] as CoreCommand | undefined)?.type;
       return type && Object.hasOwn(COMMAND_KINDS, type) ? COMMAND_KINDS[type] : 'write';
     }
-    return CORE_CALLS[method].kind;
+    if (Object.hasOwn(TRANSPORT_CALLS, method)) return TRANSPORT_CALLS[method as keyof typeof TRANSPORT_CALLS].kind;
+    return CORE_CALLS[method as keyof CoreApi].kind;
   }
 
   function isAbortError(error: unknown): boolean {
@@ -192,7 +216,7 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     });
   }
 
-  async function callCore<T>(method: keyof CoreApi | 'runSnapshot', args: unknown[], expectedWaitId?: string): Promise<T> {
+  async function callCore<T>(method: HostCall | 'runSnapshot', args: unknown[], expectedWaitId?: string): Promise<T> {
     const kind = callKind(method, args);
     const body = stringify({
       args,
@@ -327,27 +351,12 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
         if (!settings || typeof settings !== 'object' || !settings.proxy || typeof settings.proxy !== 'object') {
           throw new ServiceError(response.status);
         }
-        return {
-          ...settings,
-          proxy: {
-            baseUrl: settings.proxy.baseUrl,
-            codexBaseUrl: settings.proxy.codexBaseUrl ?? '',
-            hasKey: settings.proxy.hasKey,
-            enabled: settings.proxy.hasKey,
-          },
-          onboarded: true,
-          authPrompted: true,
-          accountEnabled: false,
-          diagnostics: false,
-          windowGlass: false,
-          notify: false,
-          sound: false,
-          unreadable: false,
-          account: null,
-        };
+        return publicSettings(settings);
       },
-      set: unavailable(7),
-      encryptionAvailable: unavailable(7),
+      async set(patch) {
+        return publicSettings(await callCore<ServerSettings>('settingsSet', [patch]));
+      },
+      encryptionAvailable: () => callCore<boolean>('settingsEncryptionAvailable', []),
       onRecovered: unavailableSubscription,
     },
     proxyModels: async () => null,
