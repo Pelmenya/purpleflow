@@ -14,17 +14,28 @@ import { RunStore, writeAtomic } from '../store.js';
 import type { ChangeDocs, ChatFile, ChatSummary, CoreSettings, DiffFile, GateId, RunFile, RunStatus, StageId } from '../types.js';
 import { AccessError, admitCall, admitEvent, admitScope, createAccessContext, filterResult, redactSecrets } from './access.js';
 import { attentionIntent, type AttentionIntent } from './attention.js';
-import { CallLedgerReadError, openCallLedger } from './call-ledger.js';
+import { InvalidCallArguments, validateCoreArgs } from './call-arguments.js';
+import { CallLedgerReadError, isValidRequestId, openCallLedger } from './call-ledger.js';
+import type { HostCall } from './call-registry.js';
 import type { ServerProject } from './config.js';
 import { coreError, coreSuccess, type CoreResponse } from './core-reply.js';
 import { InvalidDecisionError, type ExpectedCommand, type ExpectedDecision } from './decisions.js';
 import { createServerCore, type ServerCore } from './guard.js';
+import {
+  InvalidSettingsPatchError,
+  SettingsKeyUnavailableError,
+  openSettingsStore,
+  projectPublicSettings,
+  validateSettingsPatch,
+  type ServerPublicSettings,
+} from './settings-store.js';
 
 export interface StartHostOptions {
   dataDir: string;
   promptsDir: string;
   projects: ServerProject[];
   settings: CoreSettings;
+  settingsKeyFile?: string;
   agentEnv: NodeJS.ProcessEnv;
   onEvent?: Listener;
   runners?: CoreOptions['runners'];
@@ -70,9 +81,16 @@ export class HostRequestError extends Error {
   }
 }
 
+export interface HostSettings {
+  readPublic(): ServerPublicSettings;
+  encryptionAvailable(): boolean;
+  applyPatch(value: unknown): ServerPublicSettings;
+}
+
 export interface Host {
   readonly dataDir: string;
-  callCore(method: keyof CoreApi, args: unknown[], meta?: { requestId?: string; expectedWaitId?: string }): Promise<CoreResponse>;
+  readonly settings?: HostSettings;
+  callCore(method: HostCall, args: unknown[], meta?: { requestId?: string; expectedWaitId?: string }): Promise<CoreResponse>;
   onCoreEvent(fn: (event: CoreEvent) => void): () => void;
   snapshot(): Promise<HostSnapshot>;
   startTask(projectId: string, input: { task: string; submissionId: string }): Promise<StartTaskResult>;
@@ -153,6 +171,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       throw error;
     });
     const callLedger = openCallLedger(realDataDir);
+    const settingsStore = openSettingsStore(realDataDir, opts.settings, opts.settingsKeyFile);
 
     const ids = new Set<string>();
     const paths = new Set<string>();
@@ -196,7 +215,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       dataDir: realDataDir,
       promptsDir: opts.promptsDir,
       env: opts.agentEnv,
-      getSettings: () => opts.settings,
+      getSettings: () => settingsStore.getSettings(),
       allowProject,
       keepFailedStart: true,
       runners: opts.runners,
@@ -347,6 +366,21 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     const inFlight = new Map<string, { hash: string; promise: Promise<StartTaskResult> }>();
     const chatInFlight = new Map<string, { hash: string; promise: Promise<SendChatResult> }>();
     let hostClosing = false;
+    const readPublicSettings = (): ServerPublicSettings =>
+      redactSecrets(projectPublicSettings(settingsStore.getSettings(), settingsStore.unreadable()), [
+        ...secrets,
+        settingsStore.getSettings().proxy.apiKey,
+      ]);
+    const hostSettings: HostSettings = {
+      readPublic: readPublicSettings,
+      encryptionAvailable: () => settingsStore.encryptionAvailable(),
+      applyPatch(value) {
+        if (hostClosing) throw new ShuttingDownError();
+        settingsStore.applyPatch(value);
+        runningCore.settingsChanged();
+        return readPublicSettings();
+      },
+    };
     let activeOperations = 0;
     let notifyOperationsIdle: (() => void) | undefined;
     const operationStarted = (): void => {
@@ -364,7 +398,10 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     const responseFromError = (error: unknown): CoreResponse => {
       if (error instanceof ShuttingDownError) throw error;
       if (error instanceof HostRequestError) return coreError(error.status, error.code, error.message);
-      if (error instanceof InvalidDecisionError) return coreError(400, 'invalid', error.message);
+      if (error instanceof InvalidDecisionError || error instanceof InvalidCallArguments || error instanceof InvalidSettingsPatchError) {
+        return coreError(400, 'invalid', error.message);
+      }
+      if (error instanceof SettingsKeyUnavailableError) return coreError(503, 'settings-key-unavailable', error.message);
       if (error instanceof AccessError) return coreError(403, error.code, error.message);
       const message = error instanceof Error ? error.message : String(error);
       return coreError(200, 'error', redactSecrets(message, secrets));
@@ -385,13 +422,47 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return redactSecrets({ runId: command.runId }, secrets);
         }
       }
-      const target: unknown = Reflect.get(runningCore, method);
-      if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
-      const result = await Reflect.apply(target, runningCore, args);
-      return redactSecrets(filterResult(access, method, result), secrets);
+      const call = async (): Promise<unknown> => {
+        const target: unknown = Reflect.get(runningCore, method);
+        if (typeof target !== 'function') throw new Error(`Неизвестный метод ядра: ${method}`);
+        const result = await Reflect.apply(target, runningCore, args);
+        return redactSecrets(filterResult(access, method, result), secrets);
+      };
+      const command = method === 'dispatch' ? (args[0] as CoreCommand | undefined) : undefined;
+      const serialized =
+        method === 'getPrStatus' || method === 'getPrDetails' || (command && /^run\.(merge|pr|prMerge|delete|restore)$/.test(command.type));
+      const runId =
+        method === 'getPrStatus' || method === 'getPrDetails'
+          ? (args[0] as string)
+          : command && 'runId' in command
+            ? command.runId
+            : undefined;
+      if (!serialized || !runId) return call();
+      return runningCore.kernel.withRunLock(runId, async () => {
+        if (hostClosing || runningCore.kernel.closing) throw new ShuttingDownError();
+        admitCall(access, method, args);
+        return call();
+      });
+    };
+    const admitHostCall = (method: HostCall, args: unknown[]) =>
+      method === 'settingsSet' || method === 'settingsEncryptionAvailable' ? 'owner' : admitCall(access, method, args);
+    const validateHostCall = (method: HostCall, args: unknown[]): void => {
+      if (method === 'settingsSet') {
+        if (args.length !== 1) throw new InvalidCallArguments();
+        validateSettingsPatch(args[0]);
+      } else if (method === 'settingsEncryptionAvailable') {
+        if (args.length !== 0) throw new InvalidCallArguments();
+      } else {
+        validateCoreArgs(method, args);
+      }
+    };
+    const invokeHostCall = async (method: HostCall, args: unknown[], expectedWaitId: string | undefined): Promise<unknown> => {
+      if (method === 'settingsSet') return hostSettings.applyPatch(args[0]);
+      if (method === 'settingsEncryptionAvailable') return hostSettings.encryptionAvailable();
+      return invokeCore(method, args, expectedWaitId);
     };
     const performCall = async (
-      method: keyof CoreApi,
+      method: HostCall,
       args: unknown[],
       expectedWaitId: string | undefined,
       requestId: string | undefined,
@@ -399,8 +470,9 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     ): Promise<CoreResponse> => {
       if (!requestId || !fingerprint) {
         try {
-          admitCall(access, method, args);
-          return coreSuccess(await invokeCore(method, args, expectedWaitId));
+          admitHostCall(method, args);
+          validateHostCall(method, args);
+          return coreSuccess(await invokeHostCall(method, args, expectedWaitId));
         } catch (error) {
           return responseFromError(error);
         }
@@ -420,15 +492,16 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
           return stored.state === 'done' ? { status: stored.status, reply: stored.reply } : outcomeUnknown();
         }
 
-        const scope = admitCall(access, method, args);
+        const scope = admitHostCall(method, args);
+        validateHostCall(method, args);
         await callLedger.writePending(requestId, { fingerprint, scope });
         let response: CoreResponse;
         try {
-          response = coreSuccess(await invokeCore(method, args, expectedWaitId));
+          response = coreSuccess(await invokeHostCall(method, args, expectedWaitId));
         } catch (error) {
           response = responseFromError(error);
         }
-        if (hostClosing) return response;
+        if (hostClosing && !(method === 'settingsSet' && response.reply.ok)) return response;
         try {
           await callLedger.writeDone(requestId, { fingerprint, scope, ...response });
         } catch {
@@ -442,10 +515,14 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
     let closing: Promise<void> | undefined;
     return {
       dataDir: realDataDir,
+      settings: hostSettings,
       callCore(method, args, meta) {
         if (hostClosing) throw new ShuttingDownError();
         const requestId = meta?.requestId;
         const expectedWaitId = meta?.expectedWaitId;
+        if (method === 'settingsSet' && !isValidRequestId(requestId)) {
+          return Promise.resolve(coreError(400, 'invalid', 'Некорректный идентификатор запроса'));
+        }
         if (!requestId) {
           operationStarted();
           return performCall(method, args, expectedWaitId, undefined, undefined).finally(operationFinished);
@@ -610,7 +687,7 @@ export async function startHost(opts: StartHostOptions): Promise<Host> {
       },
       async readLog(id) {
         if (!(await readRun(id))) return null;
-        return runningCore.getLog(id);
+        return redactSecrets(await runningCore.getLog(id), secrets);
       },
       readRunSnapshot(id) {
         if (hostClosing) throw new ShuttingDownError();

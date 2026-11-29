@@ -217,6 +217,10 @@
 .agent-toggles .switch:disabled {
   cursor: default;
 }
+.panel-head > .switch:disabled,
+.notify-toggles .switch:disabled {
+  opacity: 0.4;
+}
 .agent-toggles p {
   flex-basis: 100%;
   margin: 0;

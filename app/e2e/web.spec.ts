@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Route } from '@playwright/test';
@@ -21,6 +22,12 @@ async function login(service: WebService): Promise<string> {
   const cookie = response.headers.get('set-cookie')?.split(';', 1)[0];
   expect(cookie).toMatch(/^pf_session=/);
   return cookie!;
+}
+
+async function readServiceSettings(service: WebService): Promise<{ maxParallel: number }> {
+  const response = await fetch(`${service.origin}/api/settings`, { headers: { Cookie: await login(service) } });
+  expect(response.status).toBe(200);
+  return JSON.parse(await response.text()) as { maxParallel: number };
 }
 
 function readRun(box: Sandbox, runId: string): RunFile {
@@ -217,6 +224,64 @@ test('окно в браузере: вкладки настроек и прое�
     await expect(page.getByRole('tab', { name: 'Обзор', exact: true })).toHaveAttribute('aria-selected', 'true');
     await page.locator('.overview-row').filter({ hasText: 'Знания о проекте' }).click();
     await expect(page).toHaveURL(`${projectUrl}/knowledge`);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('настройки службы в браузере: сохранение и перезапуск', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  const webDir = path.join(box.root, 'web');
+  const settingsKeyFile = path.join(box.root, 'settings-key');
+  try {
+    execFileSync('npm', ['run', 'build:web', '-w', '@purpleflow/app', '--', '--outDir', webDir], {
+      cwd: path.join(__dirname, '..', '..'),
+      stdio: 'inherit',
+    });
+    fs.writeFileSync(settingsKeyFile, Buffer.alloc(32, 7), { mode: 0o600 });
+    service = await startWebService(box, { webDir, settingsKeyFile });
+    const opened = await openWeb(box, service, `${service.origin}/settings/window`, errors);
+    app = opened.app;
+    let page = opened.page;
+
+    const switches = [
+      page.getByRole('switch', { name: /^(Непрозрачное|Прозрачное)$/ }),
+      page.getByRole('switch', { name: 'Системные уведомления', exact: true }),
+      page.getByRole('switch', { name: 'Звук', exact: true }),
+      page.getByRole('switch', { name: /^(Не отправлять|Отправлять)$/ }),
+    ];
+    for (const toggle of switches) {
+      await expect(toggle).toBeVisible();
+      await expect(toggle).toBeDisabled();
+      await expect(toggle).toHaveCSS('cursor', 'default');
+      await expect(toggle).toHaveCSS('opacity', '0.4');
+    }
+    await expect(page.getByRole('button', { name: 'Проверить', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Проверить обновления', exact: true })).toBeEnabled();
+
+    await page.getByRole('tab', { name: 'Модели', exact: true }).click();
+    const parallel = page.getByLabel('Одновременно прогонов');
+    await parallel.fill('6');
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(page.getByText('Сохранено', { exact: true })).toBeVisible();
+    expect((await readServiceSettings(service)).maxParallel).toBe(6);
+
+    await app.close();
+    app = undefined;
+    await service.stop();
+    service = undefined;
+    service = await startWebService(box, { webDir, settingsKeyFile });
+    const restarted = await openWeb(box, service, `${service.origin}/settings/models`, errors);
+    app = restarted.app;
+    page = restarted.page;
+    await expect(page.getByLabel('Одновременно прогонов')).toHaveValue('6');
+    expect((await readServiceSettings(service)).maxParallel).toBe(6);
   } finally {
     if (app) await app.close();
     if (service) await service.stop();

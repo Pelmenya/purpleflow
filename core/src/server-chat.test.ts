@@ -3,17 +3,26 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { AgyOptions } from './agents/agy.js';
+import { emptyUsage, type AgentRunOptions } from './agents/common.js';
 import { ShuttingDownError } from './kernel.js';
+import { openCallLedger } from './server/call-ledger.js';
 import { loadServerConfig } from './server/config.js';
 import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
+  coreValue,
+  dropFirstCoreResponse,
   listen,
   makeRepo,
   makeServerStand,
+  postCore,
+  postCoreRaw,
+  readCore,
   serverTestsSkip,
   spawnService,
   startTestHost,
@@ -60,15 +69,31 @@ async function spawnChatService(stand: ReturnType<typeof makeServerStand>): Prom
   return spawnService(stand);
 }
 
+async function callDone(dataDir: string, requestId: string) {
+  const entry = await until(
+    () => openCallLedger(dataDir).read(requestId),
+    (value) => value?.state === 'done',
+  );
+  assert.equal(entry?.state, 'done');
+  return entry;
+}
+
 async function hostFixture(
   t: TestContext,
   hooks?: NonNullable<Parameters<typeof createServerApp>[2]>['testHooks'],
   stand = makeServerStand(t),
+  options: Pick<NonNullable<Parameters<typeof startTestHost>[0]>, 'runners'> & {
+    dropFirst?: Partial<Record<string, AbortController>>;
+  } = {},
 ): Promise<Fixture> {
   const settings = loadServerConfig(stand.configFile).settings;
-  const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project });
+  const fixture = await startTestHost({ dataDir: stand.dataDir, settings, project: stand.project, runners: options.runners });
   t.after(fixture.close);
-  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks }));
+  let handler = createServerApp(configFor(t, stand.dataDir, stand.project, settings), fixture.host, { testHooks: hooks });
+  for (const [method, controller] of Object.entries(options.dropFirst ?? {})) {
+    handler = dropFirstCoreResponse(handler, method, () => controller?.abort());
+  }
+  const origin = await listen(t, handler);
   const browser = new Browser();
   assert.equal((await browser.login(origin)).status, 303);
   return { ...fixture, stand, origin, browser };
@@ -122,41 +147,120 @@ function fakeTurns(stand: ReturnType<typeof makeServerStand>): { args: string[];
 }
 
 test('чат: закрыть клиент до ответа и продолжить с другого устройства', chatTest, async (t) => {
-  const fixture = await hostFixture(t);
-  fs.writeFileSync(fixture.stand.delayFile, '800');
+  const answerStarted = deferred();
+  const answerGate = deferred();
+  const createController = new AbortController();
+  const sendController = new AbortController();
+  let turns = 0;
+  const fixture = await hostFixture(t, undefined, makeServerStand(t), {
+    runners: {
+      claude: (async () => {
+        turns++;
+        answerStarted.open();
+        await answerGate.promise;
+        return { ok: true, text: `Ответ ${turns}`, usage: emptyUsage() };
+      }) as never,
+    },
+    dropFirst: { createChat: createController, sendChat: sendController },
+  });
   const firstClient = fixture.browser;
-  const chatId = await createChat(firstClient, fixture.origin);
-  const firstSubmission = crypto.randomUUID();
-  assert.equal((await postMessage(firstClient, fixture.origin, chatId, firstSubmission, 'Первый вопрос')).status, 303);
+  const createBody = {
+    args: [{ projectPath: fixture.project.path, agent: 'claude', model: '', edits: false }],
+    requestId: crypto.randomUUID(),
+  };
 
-  const secondClient = new Browser();
-  assert.equal((await secondClient.login(fixture.origin, `/legacy/chats/${chatId}`)).status, 303);
-  await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => view.busy && view.chat.messages.some((message) => message.role === 'user' && message.text === 'Первый вопрос'),
-  );
-  const busyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chatId}`);
-  const busyHtml = await busyPage.text();
-  assert.match(busyHtml, /<meta http-equiv="refresh" content="2">/);
-  assert.match(busyHtml, /<fieldset disabled>[\s\S]*<textarea[^>]*name="text"[\s\S]*<button[^>]*type="submit"[\s\S]*<\/fieldset>/);
-  assert.doesNotMatch(busyHtml, /<form[^>]*disabled/);
+  try {
+    const createRejection = assert.rejects(
+      postCoreRaw(firstClient, fixture.origin, 'createChat', createBody, undefined, createController.signal),
+      { name: 'AbortError' },
+    );
+    const createdCall = await callDone(fixture.dataDir, createBody.requestId);
+    await createRejection;
+    assert.equal(createdCall.status, 200);
+    assert.equal(createdCall.reply.ok, true);
+    const chat = createdCall.reply.result as ChatFile;
+    assert.ok(chat.id);
 
-  await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending),
-  );
-  const readyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chatId}`);
-  const readyHtml = await readyPage.text();
-  assert.doesNotMatch(readyHtml, /http-equiv="refresh"/);
-  assert.doesNotMatch(readyHtml, /<fieldset disabled/);
+    const secondClient = new Browser();
+    assert.equal((await secondClient.login(fixture.origin, `/legacy/chats/${chat.id}`)).status, 303);
+    const repeatedCreate = await postCoreRaw(secondClient, fixture.origin, 'createChat', createBody);
+    assert.equal(repeatedCreate.status, 200);
+    assert.deepEqual(await readCore(repeatedCreate), createdCall.reply);
+    const chats = await coreValue<{ id: string }[]>(secondClient, fixture.origin, 'listChats');
+    assert.deepEqual(
+      chats.map((item) => item.id),
+      [chat.id],
+    );
 
-  fs.writeFileSync(fixture.stand.delayFile, '0');
-  assert.equal((await postMessage(secondClient, fixture.origin, chatId, crypto.randomUUID(), 'Второй вопрос')).status, 303);
-  const continued = await until(
-    () => readApi(secondClient, fixture.origin, chatId),
-    (view) => !view.busy && view.chat.messages.filter((message) => message.role === 'user').length === 2,
-  );
-  assert.equal(continued.chat.messages.filter((message) => message.role === 'assistant' && !message.pending).length, 2);
+    const bytes = new Uint8Array([0, 255, 7, 10]);
+    const sendBody = {
+      args: [chat.id, '', [{ name: 'raw.bin', data: bytes }]],
+      requestId: crypto.randomUUID(),
+    };
+    const sendRejection = assert.rejects(postCoreRaw(firstClient, fixture.origin, 'sendChat', sendBody, undefined, sendController.signal), {
+      name: 'AbortError',
+    });
+    const sentCall = await callDone(fixture.dataDir, sendBody.requestId);
+    await sendRejection;
+    assert.equal(sentCall.status, 200);
+    assert.deepEqual(sentCall.reply, { ok: true, result: undefined });
+    await answerStarted.promise;
+
+    const repeatedSend = await postCoreRaw(secondClient, fixture.origin, 'sendChat', sendBody);
+    assert.equal(repeatedSend.status, 200);
+    assert.deepEqual(await readCore(repeatedSend), sentCall.reply);
+    assert.equal(turns, 1);
+    const busy = await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view?.busy && view.chat.messages.filter((message) => message.role === 'user').length === 1),
+    );
+    assert.ok(busy);
+    const user = busy.chat.messages.find((message) => message.role === 'user');
+    assert.ok(user);
+    assert.equal(user.text, '');
+    assert.equal(user.attachments?.length, 1);
+    const attachment = user.attachments?.[0];
+    assert.ok(attachment);
+    assert.deepEqual([...fs.readFileSync(attachment)], [...bytes]);
+    assert.equal(fs.readdirSync(path.dirname(attachment)).length, 1);
+
+    const busyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chat.id}`);
+    const busyHtml = await busyPage.text();
+    assert.match(busyHtml, /<meta http-equiv="refresh" content="2">/);
+    assert.match(busyHtml, /<fieldset disabled>[\s\S]*<textarea[^>]*name="text"[\s\S]*<button[^>]*type="submit"[\s\S]*<\/fieldset>/);
+    assert.doesNotMatch(busyHtml, /<form[^>]*disabled/);
+
+    answerGate.open();
+    await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending)),
+    );
+    const readyPage = await secondClient.request(fixture.origin, `/legacy/chats/${chat.id}`);
+    const readyHtml = await readyPage.text();
+    assert.doesNotMatch(readyHtml, /http-equiv="refresh"/);
+    assert.doesNotMatch(readyHtml, /<fieldset disabled/);
+
+    const continuedResponse = await postCoreRaw(secondClient, fixture.origin, 'sendChat', {
+      args: [chat.id, 'Второй вопрос'],
+      requestId: crypto.randomUUID(),
+    });
+    assert.equal(continuedResponse.status, 200);
+    assert.deepEqual(await readCore(continuedResponse), { ok: true, result: undefined });
+    const continued = await until(
+      () => coreValue<ChatView | null>(secondClient, fixture.origin, 'getChat', [chat.id]),
+      (view) => Boolean(view && !view.busy && view.chat.messages.filter((message) => message.role === 'user').length === 2),
+    );
+    assert.ok(continued);
+    assert.deepEqual(
+      continued.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+      ['', 'Второй вопрос'],
+    );
+    assert.equal(continued.chat.messages.filter((message) => message.role === 'assistant' && !message.pending).length, 2);
+    assert.deepEqual([...fs.readFileSync(attachment)], [...bytes]);
+    assert.equal(turns, 2);
+  } finally {
+    answerGate.open();
+  }
 });
 
 test('чат: создание и остановка службы', chatTest, async (t) => {
@@ -379,18 +483,38 @@ test('чат: рестарт службы во время ответа', chatTes
   t.after(() => service.stop());
   const firstClient = new Browser();
   assert.equal((await firstClient.login(service.origin)).status, 303);
-  const chatId = await createChat(firstClient, service.origin);
+  const createBody = {
+    args: [{ projectPath: stand.project.path, agent: 'claude', edits: false }],
+    requestId: crypto.randomUUID(),
+  };
+  const created = await postCoreRaw(firstClient, service.origin, 'createChat', createBody);
+  assert.equal(created.status, 200);
+  const createdReply = await readCore<ChatFile>(created);
+  assert.equal(createdReply.ok, true);
+  const chatId = createdReply.ok ? createdReply.result.id : '';
+  assert.ok(chatId);
+
   fs.writeFileSync(stand.delayFile, '30000');
-  assert.equal((await postMessage(firstClient, service.origin, chatId, crypto.randomUUID(), 'первый')).status, 303);
+  const firstBody = { args: [chatId, 'первый'], requestId: crypto.randomUUID() };
+  const firstResponse = await postCoreRaw(firstClient, service.origin, 'sendChat', firstBody);
+  assert.equal(firstResponse.status, 200);
+  assert.deepEqual(await readCore(firstResponse), { ok: true, result: undefined });
   const pids = await until(
     () => store.readPids(`chat:${chatId}`),
     (current) => current.length > 0,
   );
-  assert.equal((await postMessage(firstClient, service.origin, chatId, crypto.randomUUID(), 'ожидающий')).status, 303);
-  await until(
-    () => readApi(firstClient, service.origin, chatId),
-    (view) => view.chat.messages.some((message) => message.queued && message.text === 'ожидающий'),
+  const pendingBody = { args: [chatId, 'ожидающий'], requestId: crypto.randomUUID() };
+  const pendingResponse = await postCoreRaw(firstClient, service.origin, 'sendChat', pendingBody);
+  assert.equal(pendingResponse.status, 200);
+  const pendingReply = await readCore<void>(pendingResponse);
+  assert.deepEqual(pendingReply, { ok: true, result: undefined });
+  await callDone(stand.dataDir, pendingBody.requestId);
+  const queued = await until(
+    () => coreValue<ChatView | null>(firstClient, service.origin, 'getChat', [chatId]),
+    (view) => Boolean(view?.chat.messages.some((message) => message.queued && message.text === 'ожидающий')),
   );
+  assert.ok(queued);
+  const queuedIds = queued.chat.messages.map((message) => message.id);
 
   const exited = new Promise<void>((resolve) => service.proc.once('exit', () => resolve()));
   assert.ok(service.proc.kill('SIGKILL'));
@@ -408,6 +532,9 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.equal(store.pidsTime(`chat:${chatId}`), undefined);
   const withoutProject = new Browser();
   assert.equal((await withoutProject.login(service.origin)).status, 303);
+  const forbidden = await postCoreRaw(withoutProject, service.origin, 'sendChat', pendingBody);
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await readCore(forbidden), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
   assert.equal((await withoutProject.request(service.origin, `/legacy/chats/${chatId}`)).status, 404);
   assert.equal((await withoutProject.request(service.origin, `/api/chats/${chatId}`)).status, 404);
   await service.stop();
@@ -417,8 +544,16 @@ test('чат: рестарт службы во время ответа', chatTes
   service = await spawnChatService(stand);
   const client = new Browser();
   assert.equal((await client.login(service.origin, `/legacy/chats/${chatId}`)).status, 303);
-  const recovered = await readApi(client, service.origin, chatId);
+  const replayed = await postCoreRaw(client, service.origin, 'sendChat', pendingBody);
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(await readCore(replayed), pendingReply);
+  const recovered = await coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]);
+  assert.ok(recovered);
   assert.equal(recovered.busy, false);
+  assert.deepEqual(
+    recovered.chat.messages.map((message) => message.id),
+    queuedIds,
+  );
   assert.equal(
     recovered.chat.messages.some((message) => message.role === 'assistant' && message.stopped),
     true,
@@ -433,10 +568,25 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.doesNotMatch(html, /<fieldset disabled/);
   assert.match(html, /ожидает отправки/);
 
-  assert.equal((await postMessage(client, service.origin, chatId, crypto.randomUUID(), 'новый')).status, 303);
+  const newBody = { args: [chatId, 'новый'], requestId: crypto.randomUUID() };
+  const newResponse = await postCoreRaw(client, service.origin, 'sendChat', newBody);
+  assert.equal(newResponse.status, 200);
+  assert.deepEqual(await readCore(newResponse), { ok: true, result: undefined });
   const continued = await until(
-    () => readApi(client, service.origin, chatId),
-    (view) => !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped),
+    () => coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]),
+    (view) =>
+      Boolean(
+        view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped),
+      ),
+  );
+  assert.ok(continued);
+  assert.deepEqual(
+    continued.chat.messages.slice(0, queuedIds.length).map((message) => message.id),
+    queuedIds,
+  );
+  assert.deepEqual(
+    continued.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+    ['первый', 'ожидающий', 'новый'],
   );
   assert.equal(
     continued.chat.messages.some((message) => message.queued),
@@ -446,4 +596,305 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.equal(turns.length, 1);
   assert.match(turns[0]!.prompt, /ожидающий/);
   assert.match(turns[0]!.prompt, /новый/);
+});
+
+test('чат: мост отклоняет неверные аргументы до журнала и ядра', chatTest, async (t) => {
+  const { postCoreRaw, readCore } = await import('./server-testkit.test.js');
+  const fixture = await hostFixture(t);
+  const own = await fixture.core.createChat({ projectPath: fixture.project.path, agent: 'claude' });
+  const foreign = await fixture.core.createChat({ projectPath: makeRepo(), agent: 'claude' });
+  const methods = ['createChat', 'updateChat', 'grantChatFullAccess', 'allowChatMcp', 'answerChatPermission'] as const;
+  let coreCalls = 0;
+  const core = fixture.core as unknown as Record<(typeof methods)[number], () => Promise<never>>;
+  for (const method of methods) {
+    core[method] = async () => {
+      coreCalls++;
+      throw new Error('Ядро не должно быть вызвано');
+    };
+  }
+  const projectPath = fixture.project.path;
+  const invalid: [string, unknown[]][] = [
+    ['createChat', [{ projectPath, fullAccess: 'false' }]],
+    ['createChat', [{ projectPath, agent: 'unknown' }]],
+    ['createChat', [{ projectPath, dirs: null }]],
+    ['createChat', [{ projectPath, extra: true }]],
+    ['createChat', [{ projectPath }, undefined]],
+    ['updateChat', [own.id, null]],
+    ['updateChat', [own.id, { fullAccess: 'false' }]],
+    ['updateChat', [own.id, { edits: 0 }]],
+    ['updateChat', [own.id, { dirs: [null] }]],
+    ['updateChat', [own.id, { projectPath }]],
+    ['updateChat', [own.id, { extra: undefined }]],
+    ['updateChat', [own.id, {}, undefined]],
+    ['grantChatFullAccess', [own.id, undefined]],
+    ['allowChatMcp', [own.id, null]],
+    ['allowChatMcp', [own.id, { server: '', tool: 'tool' }]],
+    ['allowChatMcp', [own.id, { server: 'server', tool: 'tool', always: 'false' }]],
+    ['allowChatMcp', [own.id, { server: 'server', tool: 'tool', extra: true }]],
+    ['answerChatPermission', [own.id, '', 'once']],
+    ['answerChatPermission', [own.id, null, 'once']],
+    ['answerChatPermission', [own.id, 'request', 'false']],
+    ['answerChatPermission', [own.id, 'request', 'once', undefined]],
+  ];
+  const requestIds: string[] = [];
+  for (const [method, args] of invalid) {
+    const requestId = crypto.randomUUID();
+    requestIds.push(requestId);
+    const response = await postCoreRaw(fixture.browser, fixture.origin, method, { args, requestId });
+    assert.equal(response.status, 400, `${method}: ${JSON.stringify(args)}`);
+    assert.deepEqual(await readCore(response), {
+      ok: false,
+      error: { code: 'invalid', message: 'Некорректные аргументы вызова' },
+    });
+  }
+
+  const withoutSubject = crypto.randomUUID();
+  requestIds.push(withoutSubject);
+  const nullOptions = await postCoreRaw(fixture.browser, fixture.origin, 'createChat', {
+    args: [null],
+    requestId: withoutSubject,
+  });
+  assert.equal(nullOptions.status, 403);
+  const denied: [string, unknown[]][] = [
+    ['updateChat', [foreign.id, {}]],
+    ['grantChatFullAccess', [foreign.id]],
+    ['allowChatMcp', [foreign.id, { server: 'server', tool: 'tool' }]],
+    ['answerChatPermission', [foreign.id, 'request', 'once']],
+  ];
+  for (const [method, args] of denied) {
+    const foreignId = crypto.randomUUID();
+    const missingId = crypto.randomUUID();
+    requestIds.push(foreignId, missingId);
+    const foreignResponse = await postCoreRaw(fixture.browser, fixture.origin, method, { args, requestId: foreignId });
+    const missingResponse = await postCoreRaw(fixture.browser, fixture.origin, method, {
+      args: ['chat-missing', ...args.slice(1)],
+      requestId: missingId,
+    });
+    assert.equal(foreignResponse.status, 403);
+    assert.equal(missingResponse.status, 403);
+    assert.deepEqual(await readCore(foreignResponse), await readCore(missingResponse));
+  }
+  assert.equal(coreCalls, 0);
+  for (const requestId of requestIds) {
+    assert.equal(fs.existsSync(path.join(fixture.dataDir, 'server', 'calls', requestId)), false);
+  }
+});
+
+async function bridgeFixture(t: TestContext, opts: NonNullable<Parameters<typeof startTestHost>[0]> = {}) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-chat-bridge-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const toolPaths: Record<string, string> = {};
+  for (const agent of ['claude', 'codex', 'opencode', 'agy']) {
+    toolPaths[agent] = path.join(bin, agent);
+    fs.writeFileSync(toolPaths[agent], `#!/bin/sh\necho "${agent} 1.0.0"\n`, { mode: 0o755 });
+  }
+  const stand = await startTestHost({
+    ...opts,
+    settings: opts.settings ?? {
+      toolPaths,
+      enabledAgents: ['claude', 'codex', 'opencode', 'agy'],
+      proxy: { baseUrl: '', apiKey: '' },
+      models: { planner: '', executor: '', reviewer: '' },
+      agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },
+      agentTimeoutMin: 5,
+      testTimeoutMin: 2,
+      maxParallel: 2,
+    },
+  });
+  t.after(stand.close);
+  const origin = await listen(t, createServerApp(configFor(t, stand.dataDir, stand.project, stand.settings), stand.host));
+  const browser = new Browser();
+  assert.equal((await browser.login(origin)).status, 303);
+  return { ...stand, origin, browser };
+}
+
+type CodexCall = AgentRunOptions & {
+  sandbox: string;
+  resumeThread?: string;
+  mcpApprove?: { server: string; tool: string }[];
+};
+
+test('чат через мост: режимы codex, пустые значения и история второго клиента', chatTest, async (t) => {
+  const calls: CodexCall[] = [];
+  const codex = async (o: CodexCall) => {
+    calls.push(o);
+    o.onSession?.(`thread-${calls.length}`);
+    o.onStep?.({ kind: 'text', text: `Ответ ${calls.length}` });
+    return { ok: true, text: `Ответ ${calls.length}`, usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { codex: codex as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    {
+      projectPath: fixture.project.path,
+      agent: 'codex',
+      model: '',
+      effort: '',
+      edits: false,
+      fullAccess: false,
+      dirs: [],
+    },
+  ]);
+  assert.equal(chat.edits, false);
+  assert.equal(chat.fullAccess, undefined);
+  assert.equal(chat.effort, undefined);
+  assert.equal(chat.dirs, undefined);
+  const readChat = async (browser: Browser) => (await coreValue<ChatView | null>(browser, fixture.origin, 'getChat', [chat.id]))!;
+  const idle = async (browser = fixture.browser) =>
+    until(readChat.bind(null, browser), (view) => !view.busy && !view.chat.messages.some((message) => message.pending));
+
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Прочитай проект']);
+  await idle();
+  assert.equal(calls[0]!.sandbox, 'read-only');
+
+  const edits = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'updateChat', [
+    chat.id,
+    { edits: true, fullAccess: false, title: undefined },
+  ]);
+  assert.equal(edits.edits, true);
+  assert.equal(edits.fullAccess, undefined);
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Внеси правку']);
+  await idle();
+  assert.equal(calls[1]!.sandbox, 'workspace-write');
+
+  const grantBody = { args: [chat.id], requestId: crypto.randomUUID() };
+  const grantedResponse = await postCore(fixture.browser, fixture.origin, 'grantChatFullAccess', grantBody);
+  assert.equal(grantedResponse.status, 200);
+  const grantedReply = await readCore(grantedResponse);
+  assert.equal(grantedReply.ok, true);
+  const granted = await idle();
+  assert.equal(granted.chat.fullAccess, true);
+  assert.equal(calls[2]!.sandbox, 'danger-full-access');
+  assert.equal(calls[2]!.resumeThread, undefined);
+  assert.match(calls[2]!.prompt, /Включил полный доступ/);
+  const repeatedGrant = await postCore(fixture.browser, fixture.origin, 'grantChatFullAccess', grantBody);
+  assert.deepEqual(await readCore(repeatedGrant), grantedReply);
+  assert.equal(calls.length, 3);
+
+  const reset = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'updateChat', [
+    chat.id,
+    { fullAccess: false, model: '', effort: '', dirs: [] },
+  ]);
+  assert.equal(reset.fullAccess, undefined);
+  assert.equal(reset.model, '');
+  assert.equal(reset.effort, undefined);
+  assert.equal(reset.dirs, undefined);
+
+  const secondClient = new Browser();
+  assert.equal((await secondClient.login(fixture.origin)).status, 303);
+  const secondView = await idle(secondClient);
+  assert.deepEqual(secondView.chat.messages, granted.chat.messages);
+  assert.deepEqual(
+    secondView.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+    ['Прочитай проект', 'Внеси правку', 'Включил полный доступ — повтори то, что не пустила песочница.'],
+  );
+});
+
+test('чат через мост: MCP разрешается на ход или на чат без повторного эффекта', chatTest, async (t) => {
+  const calls: CodexCall[] = [];
+  const codex = async (o: CodexCall) => {
+    calls.push(o);
+    return { ok: true, text: 'Готово', usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { codex: codex as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'codex' },
+  ]);
+  const idle = () =>
+    until(
+      async () => (await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]))!,
+      (view) => !view.busy && !view.chat.messages.some((message) => message.pending),
+    );
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Статус']);
+  await idle();
+  assert.deepEqual(calls[0]!.mcpApprove, []);
+
+  const onceBody = {
+    args: [chat.id, { server: 'cognify', tool: 'cognify_status', always: false }],
+    requestId: crypto.randomUUID(),
+  };
+  const onceResponse = await postCore(fixture.browser, fixture.origin, 'allowChatMcp', onceBody);
+  const onceReply = await readCore(onceResponse);
+  assert.equal(onceReply.ok, true);
+  await idle();
+  assert.deepEqual(calls[1]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  assert.deepEqual((await fixture.core.getChat(chat.id))!.chat.mcpAllow, undefined);
+  const repeatedOnce = await postCore(fixture.browser, fixture.origin, 'allowChatMcp', onceBody);
+  assert.deepEqual(await readCore(repeatedOnce), onceReply);
+  assert.equal(calls.length, 2);
+
+  await coreValue<void>(fixture.browser, fixture.origin, 'allowChatMcp', [
+    chat.id,
+    { server: 'cognify', tool: 'cognify_status', always: true },
+  ]);
+  await idle();
+  assert.deepEqual(calls[2]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  await coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Ещё раз']);
+  await idle();
+  assert.deepEqual(calls[3]!.mcpApprove, [{ server: 'cognify', tool: 'cognify_status' }]);
+  assert.deepEqual((await fixture.core.getChat(chat.id))!.chat.mcpAllow, [{ server: 'cognify', tool: 'cognify_status' }]);
+});
+
+test('чат через мост: Agy ждёт разрешение активного хода и повтор не отвечает дважды', chatTest, async (t) => {
+  const answers: string[] = [];
+  let calls = 0;
+  const agy = async (o: AgyOptions) => {
+    calls++;
+    const answer = await o.askPermission!({
+      id: 'permission-1',
+      text: 'Bash git push',
+      detail: 'git push',
+      reason: 'git-операции доступны только с полным доступом',
+    });
+    answers.push(answer);
+    if (answer === 'always') o.onAllow?.('command:git push');
+    return { ok: true, text: 'Готово', usage: emptyUsage() };
+  };
+  const fixture = await bridgeFixture(t, { runners: { agy: agy as never } });
+  const chat = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'agy', edits: true },
+  ]);
+  const other = await coreValue<ChatFile>(fixture.browser, fixture.origin, 'createChat', [
+    { projectPath: fixture.project.path, agent: 'agy', edits: true },
+  ]);
+  const sending = coreValue<void>(fixture.browser, fixture.origin, 'sendChat', [chat.id, 'Отправь ветку']);
+  const permission = await until(
+    async () => {
+      const view = await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]);
+      return view?.chat.messages.at(-1)?.parts?.find((part) => part.kind === 'permission');
+    },
+    (part) => part?.kind === 'permission' && part.state === 'pending',
+  );
+  assert.equal(permission?.kind, 'permission');
+  if (permission?.kind === 'permission') assert.equal(permission.id, 'permission-1');
+
+  for (const [id, requestId] of [
+    [other.id, 'permission-1'],
+    [chat.id, 'stale-permission'],
+  ]) {
+    const response = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', [id, requestId, 'once']);
+    const reply = await readCore(response);
+    assert.equal(reply.ok, false);
+    if (!reply.ok) assert.match(reply.error.message, /не ждёт ответа/);
+  }
+  assert.deepEqual(answers, []);
+
+  const answerBody = { args: [chat.id, 'permission-1', 'always'], requestId: crypto.randomUUID() };
+  const answerResponse = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', answerBody);
+  const answerReply = await readCore(answerResponse);
+  assert.equal(answerReply.ok, true);
+  await sending;
+  assert.deepEqual(answers, ['always']);
+  assert.equal(calls, 1);
+  const repeatedAnswer = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', answerBody);
+  assert.deepEqual(await readCore(repeatedAnswer), answerReply);
+  assert.deepEqual(answers, ['always']);
+
+  const staleResponse = await postCore(fixture.browser, fixture.origin, 'answerChatPermission', [chat.id, 'permission-1', 'once']);
+  const staleReply = await readCore(staleResponse);
+  assert.equal(staleReply.ok, false);
+  assert.deepEqual(answers, ['always']);
+  const saved = await coreValue<ChatView | null>(fixture.browser, fixture.origin, 'getChat', [chat.id]);
+  const savedPermission = saved?.chat.messages.at(-1)?.parts?.find((part) => part.kind === 'permission');
+  assert.equal(savedPermission?.kind, 'permission');
+  if (savedPermission?.kind === 'permission') assert.equal(savedPermission.state, 'always');
 });

@@ -21,8 +21,8 @@ export const CORE_CALLS = {
   getAttachment: { access: 'run', kind: 'read' },
   getVisualShot: { access: 'run', kind: 'read' },
   prReady: { access: 'run', kind: 'read' },
-  getPrStatus: { access: 'run', kind: 'read' },
-  getPrDetails: { access: 'run', kind: 'read' },
+  getPrStatus: { access: 'run', kind: 'write' },
+  getPrDetails: { access: 'run', kind: 'write' },
   startPreview: { access: 'run', kind: 'write' },
   stopPreview: { access: 'run', kind: 'write' },
   getPreview: { access: 'run', kind: 'read' },
@@ -109,7 +109,11 @@ export const COMMAND_KINDS = {
 
 export const TRANSPORT_CALLS = {
   runSnapshot: { kind: 'read' },
+  settingsSet: { kind: 'write' },
+  settingsEncryptionAvailable: { kind: 'read' },
 } as const satisfies Record<string, { kind: CallKind }>;
+
+export type HostCall = keyof CoreApi | Exclude<keyof typeof TRANSPORT_CALLS, 'runSnapshot'>;
 
 export interface BridgeMember {
   kind: CallKind;
@@ -126,8 +130,8 @@ export const BRIDGE_MEMBERS = {
   'webRun.readSnapshot': { kind: 'read', run: 'server' },
   'webRun.decide': { kind: 'write', run: 'server' },
   'settings.get': { kind: 'read', run: 'server' },
-  'settings.set': { kind: 'write', run: 'unavailable', phase: 7 },
-  'settings.encryptionAvailable': { kind: 'read', run: 'unavailable', phase: 7 },
+  'settings.set': { kind: 'write', run: 'server' },
+  'settings.encryptionAvailable': { kind: 'read', run: 'server' },
   'settings.onRecovered': { kind: 'read', run: 'unavailable', phase: 7 },
   'account.login': { kind: 'write', run: 'unavailable', phase: 11 },
   'account.register': { kind: 'write', run: 'unavailable', phase: 11 },

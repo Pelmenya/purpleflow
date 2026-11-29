@@ -5,9 +5,9 @@ export type AttentionIntent = { key: string; runId: string; kind: 'wait' | 'stop
 export const NOTIFY_STOP_REASONS: FinishReason[] = ['stage_failed', 'start_failed', 'plan_invalid', 'no_checks', 'checks_red'];
 
 export function attentionIntent(run: RunFile): AttentionIntent | null {
-  if (run.autopilot) return null;
   if (run.status === 'waiting') {
-    if (!run.waitId || run.waitDecided || !['gate0', 'gate1', 'gate2', 'limit'].includes(run.next)) return null;
+    if (!run.waitId || run.waitDecided || run.waitNeedsHuman === false || !['gate0', 'gate1', 'gate2', 'limit'].includes(run.next))
+      return null;
     const reasonCode = run.next === 'limit' ? (run.stuck ? 'limit_loop' : 'limit_attempts') : run.next;
     return { key: `wait:${run.id}:${run.waitId}`, runId: run.id, kind: 'wait', reasonCode };
   }

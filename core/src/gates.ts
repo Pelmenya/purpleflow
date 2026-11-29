@@ -229,12 +229,27 @@ export function gateMessage(run: RunFile): string | undefined {
   return undefined;
 }
 
+type AutopilotChoice = 'plan' | 'retry' | 'replanned' | 'loop' | 'human';
+
+function autopilotChoice(run: RunFile, gate: GateId): AutopilotChoice {
+  if (!run.autopilot || gate === 'gate0' || gate === 'gate2') return 'human';
+  if (gate === 'gate1') return run.replanNote ? 'replanned' : 'plan';
+  if (run.stuck) return 'loop';
+  return run.autoRetried ? 'human' : 'retry';
+}
+
 export function waitGate(k: Kernel, run: RunFile, gate: GateId, message?: string) {
   const open = run.attempts.find((a) => a.stage === gate && a.status === 'running');
-  if (!open || !run.waitId) {
+  const opening = !open || !run.waitId || run.status !== 'waiting';
+  const choice = opening ? autopilotChoice(run, gate) : undefined;
+  if (opening) {
     run.waitId = crypto.randomUUID();
     delete run.waitDecided;
+    run.waitNeedsHuman = choice === 'plan' || choice === 'retry' ? false : true;
   }
+  run.status = 'waiting';
+  run.next = gate;
+  run.message = message;
   if (!open) k.begin(run, gate);
   // Гейт сам по себе пауза: отложенная пауза здесь исполнена, после решения прогон пойдёт дальше.
   if (run.pending?.some((p) => p.kind === 'pause')) {
@@ -243,9 +258,6 @@ export function waitGate(k: Kernel, run: RunFile, gate: GateId, message?: string
     run.pending = run.pending.filter((p) => p.kind !== 'pause');
     if (!run.pending.length) run.pending = undefined;
   }
-  run.status = 'waiting';
-  run.next = gate;
-  run.message = message;
   k.save(run);
   k.log(run, c.amber(`◆ ${STAGE_TITLES[gate]}: ждём решения человека`) + '\n');
   const limit =
@@ -257,38 +269,60 @@ export function waitGate(k: Kernel, run: RunFile, gate: GateId, message?: string
     void summarizeChanges(k, run.id).catch(traced('summarizeChanges'));
     void mapFilesToPlan(k, run.id).catch(traced('mapFilesToPlan'));
   }
-  if (run.autopilot) void autopilotGate(k, run, gate);
+  if (opening && run.autopilot && choice) void autopilotGate(k, run, gate, choice, run.waitId).catch(traced('autopilotGate'));
+}
+
+async function markHumanIfWaiting(k: Kernel, id: string, gate: GateId, waitId: string | undefined) {
+  if (!waitId || k.closing) return;
+  await k.withRunLock(id, async () => {
+    if (k.closing) return;
+    const run = k.store.load(id);
+    if (
+      !run ||
+      run.status !== 'waiting' ||
+      run.next !== gate ||
+      !run.waitId ||
+      run.waitId !== waitId ||
+      run.waitDecided ||
+      run.waitNeedsHuman !== false
+    )
+      return;
+    run.waitNeedsHuman = true;
+    k.save(run);
+  });
 }
 
 /**
  * Автопилот: план без вопросов к человеку принимается сам, при исчерпанных попытках — одна попытка сама.
  * Вопросы уточнения, разбивка задачи на части и приёмка — всегда за человеком.
  */
-export async function autopilotGate(k: Kernel, run: RunFile, gate: GateId) {
-  const waitId = run.waitId;
-  if (gate === 'gate1') {
-    if (run.replanNote) {
-      k.log(run, c.amber('Автопилот: план переписан после возврата с реализации — проверьте его сами.') + '\n');
-      return;
-    }
-    const docs = await getChangeDocs(k, run.id).catch(() => null);
-    if (docs && /^##\s+Next Parts/m.test(docs.proposal)) {
-      k.log(run, c.amber('Автопилот: планировщик предлагает разбить задачу на части — план ждёт вашего решения.') + '\n');
-      return;
-    }
-    k.log(run, c.violet('Автопилот: план принят без остановки.') + '\n');
-    await autoDecide(k, run.id, gate, waitId, 'Автопилот не смог принять план — примите его сами', 'Автопилот');
+export async function autopilotGate(k: Kernel, run: RunFile, gate: GateId, choice: AutopilotChoice, waitId: string | undefined) {
+  if (choice === 'replanned') {
+    k.log(run, c.amber('Автопилот: план переписан после возврата с реализации — проверьте его сами.') + '\n');
     return;
   }
-  if (gate === 'limit' && run.stuck) {
+  if (choice === 'loop') {
     k.log(run, c.amber('Автопилот: исполнитель и ревьюер ходят по кругу — новая попытка ничего не даст, решите сами.') + '\n');
     return;
   }
-  if (gate === 'limit' && !run.autoRetried) {
+  if (choice !== 'plan' && choice !== 'retry') return;
+  try {
+    if (choice === 'plan') {
+      const docs = await getChangeDocs(k, run.id).catch(() => null);
+      if (docs && /^##\s+Next Parts/m.test(docs.proposal)) {
+        k.log(run, c.amber('Автопилот: планировщик предлагает разбить задачу на части — план ждёт вашего решения.') + '\n');
+        return;
+      }
+      k.log(run, c.violet('Автопилот: план принят без остановки.') + '\n');
+      await autoDecide(k, run.id, gate, waitId, 'Автопилот не смог принять план — примите его сами', 'Автопилот');
+      return;
+    }
     const r = k.mustLoad(run.id);
     r.autoRetried = true;
     k.save(r);
     k.log(run, c.violet('Автопилот: попытки исчерпаны — даю ещё одну сам; следующий раз решите вы.') + '\n');
     await autoDecide(k, run.id, gate, waitId, 'Автопилот не смог дать ещё одну попытку');
+  } finally {
+    await markHumanIfWaiting(k, run.id, gate, waitId);
   }
 }

@@ -15,12 +15,14 @@ import {
   Browser,
   configFor,
   coreValue,
+  fakeClaude,
   listen,
   makeServerStand,
   postDecision,
   serverTestsSkip,
   spawnService,
   startTestHost,
+  untilGate,
   waitingRunFixture,
 } from './server-testkit.test.js';
 
@@ -777,6 +779,81 @@ test('телеграм: очередь в каноническом катало�
   assert.equal(fs.existsSync(queueFile(fixture.dataDir)), true);
   assert.equal(fs.existsSync(queueFile(other)), false);
   await service.stop();
+});
+
+test('телеграм: автопилот молчит на плане, приёмка доставляется один раз после рестарта', integrationTest, async (t) => {
+  const fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) });
+  const runners = { claude: fake.fn as never };
+  const first = await startTestHost({ runners });
+  t.after(first.close);
+  const bot = await startBot(t);
+  const firstTelegram = startTelegram({
+    dataDir: first.host.dataDir,
+    token: 'autopilot-token',
+    chatId: 'owner',
+    apiBase: bot.apiBase,
+    publicOrigin: 'https://purpleflow.example',
+    host: first.host,
+  });
+  t.after(firstTelegram.stop);
+  const origin = await listen(t, createServerApp(configFor(t, first.dataDir, first.project, first.settings), first.host));
+  const browser = new Browser();
+  assert.equal((await browser.login(origin)).status, 303);
+  const automaticWaits = new Set<string>();
+  first.core.kernel.on((event) => {
+    if (event.type === 'run.updated' && event.run.status === 'waiting' && event.run.next === 'gate1' && event.run.waitNeedsHuman === false)
+      automaticWaits.add(event.run.waitId!);
+  });
+
+  const { runId } = await coreValue<{ runId: string }>(browser, origin, 'dispatch', [
+    {
+      type: 'run.start',
+      input: {
+        projectPath: first.project.path,
+        task: 'Добавь mul',
+        testCommand: 'node --test',
+        mode: 'task',
+        workspace: 'worktree',
+        autopilot: true,
+      },
+    },
+  ]);
+  const acceptance = await untilGate(first.core, runId, 'gate2');
+  assert.equal(acceptance.waitNeedsHuman, true);
+  assert.equal(automaticWaits.size, 1);
+  const humanKey = `wait:${runId}:${acceptance.waitId}`;
+  await waitFor(() => readQueue(first.dataDir).find((entry) => entry.key === humanKey)?.state === 'delivered', 'Приёмка не доставлена');
+  const automaticKey = `wait:${runId}:${[...automaticWaits][0]}`;
+  assert.equal(
+    readQueue(first.dataDir).some((entry) => entry.key === automaticKey),
+    false,
+  );
+  assert.equal(bot.requests.length, 1);
+
+  await firstTelegram.stop();
+  await first.close();
+  const second = await startTestHost({ dataDir: first.dataDir, project: { path: first.project.path }, settings: first.settings, runners });
+  t.after(second.close);
+  const secondTelegram = startTelegram({
+    dataDir: second.host.dataDir,
+    token: 'autopilot-token',
+    chatId: 'owner',
+    apiBase: bot.apiBase,
+    publicOrigin: 'https://purpleflow.example',
+    host: second.host,
+  });
+  t.after(secondTelegram.stop);
+  await pause();
+
+  const recovered = second.core.kernel.mustLoad(runId);
+  assert.equal(recovered.waitId, acceptance.waitId);
+  assert.equal(recovered.waitNeedsHuman, true);
+  assert.deepEqual(
+    second.host.intents().map((intent) => intent.key),
+    [humanKey],
+  );
+  assert.equal(readQueue(second.dataDir).find((entry) => entry.key === humanKey)?.state, 'delivered');
+  assert.equal(bot.requests.length, 1);
 });
 
 test('телеграм: новый круг плана — новое уведомление, reconnect — без дубля', async (t) => {

@@ -517,11 +517,12 @@ test('служба: слушает только IPv4 loopback', linux, async (t)
   assert.equal(boundHost, '127.0.0.1');
 });
 
-test('служба: хост получает agentEnv из buildAgentEnv', linux, async (t) => {
+test('служба: хост получает agentEnv из buildAgentEnv и settingsKeyFile', linux, async (t) => {
   const root = tempRoot(t);
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
-  const config = configFor(t, root, project, await freePort());
+  const settingsKeyFile = path.join(root, 'settings-key');
+  const config = { ...configFor(t, root, project, await freePort()), settingsKeyFile };
   const marker = 'PF_SERVICE_TEST_MARKER';
   const previous = process.env[marker];
   process.env[marker] = 'секрет службы';
@@ -530,9 +531,11 @@ test('служба: хост получает agentEnv из buildAgentEnv', linu
     else process.env[marker] = previous;
   });
   let agentEnv: NodeJS.ProcessEnv | undefined;
+  let receivedKeyFile: string | undefined;
   const service = await startService(config, {
     startHost: async (options) => {
       agentEnv = options.agentEnv;
+      receivedKeyFile = options.settingsKeyFile;
       return stubHost();
     },
   });
@@ -541,6 +544,7 @@ test('служба: хост получает agentEnv из buildAgentEnv', linu
 
   assert.equal(agentEnv?.[marker], undefined);
   assert.equal(agentEnv?.HOME, process.env.HOME);
+  assert.equal(receivedKeyFile, settingsKeyFile);
   await service.stop();
 });
 

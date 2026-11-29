@@ -2,8 +2,8 @@ import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'devalue';
-import type { CoreApi } from '../model/api.js';
 import type { CallScope } from './access.js';
+import type { HostCall } from './call-registry.js';
 import type { CoreReply, CoreResponse } from './core-reply.js';
 
 export interface PendingCall {
@@ -28,13 +28,17 @@ export class CallLedgerReadError extends Error {
 }
 
 export interface CallLedger {
-  fingerprint(method: keyof CoreApi, args: unknown[], expectedWaitId: string | undefined): string;
+  fingerprint(method: HostCall, args: unknown[], expectedWaitId: string | undefined): string;
   read(requestId: string): Promise<CallLedgerEntry | undefined>;
   writePending(requestId: string, call: { fingerprint: string; scope: CallScope }): Promise<void>;
   writeDone(requestId: string, call: { fingerprint: string; scope: CallScope } & CoreResponse): Promise<void>;
 }
 
 const requestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidRequestId(value: unknown): value is string {
+  return typeof value === 'string' && requestIdPattern.test(value);
+}
 
 function openKey(keyFile: string, replaceMissing: boolean): Buffer {
   try {

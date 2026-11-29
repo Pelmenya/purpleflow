@@ -1,5 +1,5 @@
 import type { CoreApi, CoreCommand, CoreEvent } from '@purpleflow/core';
-import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind } from '@purpleflow/server-transport';
+import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind, type HostCall } from '@purpleflow/server-transport';
 import { parse, stringify } from 'devalue';
 import { coreMethodNames, type AccountResult, type PublicSettings, type PurpleFlowBridge } from '../shared/ipc';
 
@@ -10,11 +10,18 @@ interface WebLocation {
   assign(url: string): void;
 }
 
+export interface WebBridgeLifecycle {
+  isOnline(): boolean;
+  onOnline(fn: () => void): () => void;
+  onPageHide(fn: () => void): () => void;
+}
+
 export interface WebBridgeDeps {
   fetch: typeof fetch;
   EventSource: typeof EventSource;
   location: WebLocation;
   setTimeout: typeof window.setTimeout;
+  lifecycle?: WebBridgeLifecycle;
 }
 
 type CoreReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
@@ -31,7 +38,30 @@ type ServerSettings = Pick<
   | 'maxParallel'
   | 'claudeAuth'
   | 'userConfig'
-> & { proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean } };
+> & {
+  proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean; enabled?: boolean };
+};
+
+function publicSettings(settings: ServerSettings): PublicSettings {
+  return {
+    ...settings,
+    proxy: {
+      baseUrl: settings.proxy.baseUrl,
+      codexBaseUrl: settings.proxy.codexBaseUrl ?? '',
+      hasKey: settings.proxy.hasKey,
+      enabled: settings.proxy.enabled ?? settings.proxy.hasKey,
+    },
+    onboarded: true,
+    authPrompted: true,
+    accountEnabled: false,
+    diagnostics: false,
+    windowGlass: false,
+    notify: false,
+    sound: false,
+    unreadable: false,
+    account: null,
+  };
+}
 
 const coreEventNames: Record<CoreEvent['type'], true> = {
   'stage.started': true,
@@ -61,16 +91,34 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
   const EventSourceConstructor = deps.EventSource ?? window.EventSource;
   const location = deps.location ?? window.location;
   const schedule = deps.setTimeout ?? window.setTimeout.bind(window);
+  const lifecycle = deps.lifecycle ?? {
+    isOnline: () => navigator.onLine,
+    onOnline(fn: () => void) {
+      window.addEventListener('online', fn);
+      return () => window.removeEventListener('online', fn);
+    },
+    onPageHide(fn: () => void) {
+      window.addEventListener('pagehide', fn);
+      return () => window.removeEventListener('pagehide', fn);
+    },
+  };
   let reloading = false;
+  let reloadPending = false;
   let checkingSession = false;
+  let activeWrites = 0;
   let source: EventSource | undefined;
   const subscribers = new Set<(event: CoreEvent) => void>();
+  const writeControllers = new Set<AbortController>();
 
   const login = () => `/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`;
 
   async function request(url: string, init: RequestInit = {}): Promise<Response> {
     const response = await webFetch(url, { ...init, credentials: 'same-origin' });
     if (response.status === 401) {
+      reloadPending = false;
+      for (const controller of writeControllers) {
+        if (controller.signal !== init.signal) controller.abort();
+      }
       location.assign(login());
       throw new ServiceError(401);
     }
@@ -79,6 +127,11 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
 
   function reload(): void {
     if (reloading) return;
+    if (activeWrites > 0) {
+      reloadPending = true;
+      return;
+    }
+    reloadPending = false;
     reloading = true;
     location.reload();
   }
@@ -119,43 +172,117 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     }
     source.addEventListener('reset', reload);
     source.addEventListener('error', () => {
-      if (source?.readyState !== 2 || checkingSession || reloading) return;
+      if (source?.readyState !== 2 || checkingSession || reloading || reloadPending) return;
       checkingSession = true;
       void checkSession();
     });
     return source;
   }
 
-  function callKind(method: keyof CoreApi | 'runSnapshot', args: unknown[]): CallKind {
-    if (method === 'runSnapshot') return TRANSPORT_CALLS.runSnapshot.kind;
+  function callKind(method: HostCall | 'runSnapshot', args: unknown[]): CallKind {
     if (method === 'dispatch') {
       const type = (args[0] as CoreCommand | undefined)?.type;
       return type && Object.hasOwn(COMMAND_KINDS, type) ? COMMAND_KINDS[type] : 'write';
     }
-    return CORE_CALLS[method].kind;
+    if (Object.hasOwn(TRANSPORT_CALLS, method)) return TRANSPORT_CALLS[method as keyof typeof TRANSPORT_CALLS].kind;
+    return CORE_CALLS[method as keyof CoreApi].kind;
   }
 
-  async function callCore<T>(method: keyof CoreApi | 'runSnapshot', args: unknown[], expectedWaitId?: string): Promise<T> {
+  function isAbortError(error: unknown): boolean {
+    return (error as { name?: unknown } | null)?.name === 'AbortError';
+  }
+
+  async function waitForOnline(controller: AbortController): Promise<void> {
+    if (lifecycle.isOnline()) return;
+    await new Promise<void>((resolve, reject) => {
+      let offOnline = () => {};
+      const onAbort = () => {
+        offOnline();
+        reject(controller.signal.reason);
+      };
+      offOnline = lifecycle.onOnline(() => {
+        controller.signal.removeEventListener('abort', onAbort);
+        offOnline();
+        resolve();
+      });
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      if (controller.signal.aborted) onAbort();
+      else if (lifecycle.isOnline()) {
+        controller.signal.removeEventListener('abort', onAbort);
+        offOnline();
+        resolve();
+      }
+    });
+  }
+
+  async function callCore<T>(method: HostCall | 'runSnapshot', args: unknown[], expectedWaitId?: string): Promise<T> {
     const kind = callKind(method, args);
     const body = stringify({
       args,
       ...(expectedWaitId === undefined ? {} : { expectedWaitId }),
       ...(kind === 'write' ? { requestId: crypto.randomUUID() } : {}),
     });
-    const response = await request(`/api/core/${method}`, { method: 'POST', body });
-    let reply: CoreReply;
+    const url = `/api/core/${method}`;
+    const controller = kind === 'write' ? new AbortController() : undefined;
+    let offPageHide: (() => void) | undefined;
+    if (controller) {
+      activeWrites++;
+      writeControllers.add(controller);
+      offPageHide = lifecycle.onPageHide(() => controller.abort());
+    }
     try {
-      reply = parse(await response.text()) as CoreReply;
-    } catch {
-      throw new ServiceError(response.status);
+      for (let attempt = 1; ; attempt++) {
+        let response: Response;
+        try {
+          response = await request(url, {
+            method: 'POST',
+            body,
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } catch (error) {
+          if (controller?.signal.aborted) throw controller.signal.reason;
+          if (!controller || attempt === 2 || error instanceof ServiceError || isAbortError(error)) throw error;
+          await waitForOnline(controller);
+          continue;
+        }
+
+        let text: string;
+        try {
+          text = await response.text();
+        } catch (error) {
+          if (controller?.signal.aborted) throw controller.signal.reason;
+          if (!response.ok) throw new ServiceError(response.status);
+          if (isAbortError(error)) throw error;
+          if (controller && response.ok) {
+            if (attempt === 2) throw error;
+            await waitForOnline(controller);
+            continue;
+          }
+          throw new ServiceError(response.status);
+        }
+
+        let reply: CoreReply;
+        try {
+          reply = parse(text) as CoreReply;
+        } catch {
+          throw new ServiceError(response.status);
+        }
+        if (reply?.ok === true && 'result' in reply) return reply.result as T;
+        if (reply?.ok === false && typeof reply.error?.message === 'string') {
+          const error = new Error(reply.error.message) as Error & { code?: string };
+          error.code = reply.error.code;
+          throw error;
+        }
+        throw new ServiceError(response.status);
+      }
+    } finally {
+      if (controller) {
+        offPageHide?.();
+        writeControllers.delete(controller);
+        activeWrites--;
+        if (activeWrites === 0 && reloadPending) reload();
+      }
     }
-    if (reply?.ok === true && 'result' in reply) return reply.result as T;
-    if (reply?.ok === false && typeof reply.error?.message === 'string') {
-      const error = new Error(reply.error.message) as Error & { code?: string };
-      error.code = reply.error.code;
-      throw error;
-    }
-    throw new ServiceError(response.status);
   }
 
   const core = Object.fromEntries(
@@ -224,27 +351,12 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
         if (!settings || typeof settings !== 'object' || !settings.proxy || typeof settings.proxy !== 'object') {
           throw new ServiceError(response.status);
         }
-        return {
-          ...settings,
-          proxy: {
-            baseUrl: settings.proxy.baseUrl,
-            codexBaseUrl: settings.proxy.codexBaseUrl ?? '',
-            hasKey: settings.proxy.hasKey,
-            enabled: settings.proxy.hasKey,
-          },
-          onboarded: true,
-          authPrompted: true,
-          accountEnabled: false,
-          diagnostics: false,
-          windowGlass: false,
-          notify: false,
-          sound: false,
-          unreadable: false,
-          account: null,
-        };
+        return publicSettings(settings);
       },
-      set: unavailable(7),
-      encryptionAvailable: unavailable(7),
+      async set(patch) {
+        return publicSettings(await callCore<ServerSettings>('settingsSet', [patch]));
+      },
+      encryptionAvailable: () => callCore<boolean>('settingsEncryptionAvailable', []),
       onRecovered: unavailableSubscription,
     },
     proxyModels: async () => null,

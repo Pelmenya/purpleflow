@@ -692,6 +692,7 @@ test(
     assert.equal((await core.getRun(runId))!.next, 'gate2'); // само ничего не применилось
     await core.resolveManagerAction(runId, proposal.id, true);
     const r = await untilGate(core, runId, 'gate1'); // автопилот после возврата к плану ждёт человека
+    assert.equal(r.waitNeedsHuman, true);
     assert.equal(r.interventions?.at(-1)?.kind, 'replan');
     assert.equal((await core.getManagerChat(runId)).messages.at(-1)!.actionState, 'applied');
   },

@@ -27,6 +27,7 @@ export async function stopActive(k: Kernel, runId: string): Promise<{ ok: true }
       if (current?.status !== 'stopped' || reason !== expected) return { ok: false, conflict: true };
       if (initial.status === 'waiting') {
         current.waitId = randomUUID();
+        delete current.waitNeedsHuman;
         k.save(current);
       }
       return { ok: true };
