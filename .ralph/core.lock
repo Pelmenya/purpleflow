@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "sha": "f83826a47fe05d148f4e994280818f915c469279",
-  "treeHash": "sha256:3c5cec40728015f8ca7413e84751952470a00e7748243afce4139edd0c7f18d0",
+  "sha": "9505ecd9c1c7da411c765fec96ff2916ce03408b",
+  "treeHash": "sha256:4aeacf430c46184a7113172e785a152cbc9e638f9916dc933d9e794375816154",
   "versions": {
     "launcher": 1,
     "core": 1,
