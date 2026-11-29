@@ -119,7 +119,7 @@ test('журнал: потеря ключа восстановима тольк�
   const replacementKey = fs.readFileSync(keyFile);
   assert.equal(replacementKey.length, 32);
   assert.notDeepEqual(replacementKey, originalKey);
-  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
 
   await recovered.writePending(crypto.randomUUID(), {
     fingerprint: ledger.fingerprint('createChat', [{}], undefined),
@@ -149,9 +149,11 @@ test('журнал: каталог и файлы закрыты правами, 
   await ledger.writeDone(requestId, { ...call, status: 200, reply: { ok: true, result: undefined } });
 
   const callsDir = path.join(dataDir, 'server', 'calls');
-  assert.equal(fs.statSync(callsDir).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(dataDir, 'server', 'calls.key')).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(requestFile(dataDir, requestId)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(callsDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(dataDir, 'server', 'calls.key')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(requestFile(dataDir, requestId)).mode & 0o777, 0o600);
+  }
   assert.equal(fs.readFileSync(requestFile(dataDir, requestId), 'utf8').includes(secret), false);
   assert.equal(fs.readFileSync(requestFile(dataDir, requestId), 'utf8').includes('pf_session'), false);
 });
