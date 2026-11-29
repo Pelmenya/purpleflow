@@ -68,6 +68,18 @@ async function startRun(service: WebService, projectPath: string, task = 'Про
   return reply.result.runId;
 }
 
+async function createProjectChat(service: WebService, projectPath: string): Promise<string> {
+  const response = await fetch(`${service.origin}/api/core/createChat`, {
+    method: 'POST',
+    headers: { Origin: service.origin, Cookie: await login(service) },
+    body: stringify({ args: [{ projectPath }], requestId: crypto.randomUUID() }),
+  });
+  expect(response.status).toBe(200);
+  const reply = parse(await response.text()) as { ok: true; result: { id: string } } | { ok: false; error: { message: string } };
+  if (!reply.ok) throw new Error(reply.error.message);
+  return reply.result.id;
+}
+
 async function openWeb(box: Sandbox, service: WebService, url: string, errors: string[]) {
   const app = await electron.launch({
     cwd: path.dirname(__dirname),
@@ -565,6 +577,54 @@ test('версия ожидания: после трёх сбоев снимка
     await expect(approve).toBeDisabled();
     await page.keyboard.press('Control+Enter');
     expect(decisions).toBe(0);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф7c файлы прогона', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const chatId = await createProjectChat(service, box.repo);
+    await expect
+      .poll(
+        () => {
+          const run = readRun(box, runId);
+          return run.status === 'waiting' && run.next === 'gate1';
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    const run = readRun(box, runId);
+    fs.writeFileSync(path.join(run.worktreePath, 'run-file.txt'), 'содержимое сохранённого прогона');
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
+    await page.getByLabel('Найти файл').fill('run-file.txt');
+    await page.getByRole('listitem', { name: 'run-file.txt', exact: true }).getByRole('button').click();
+    await expect(page.locator('.chat-file-path')).toHaveText('run-file.txt');
+    await expect(page.locator('.view-lines')).toContainText('содержимое сохранённого прогона');
+    await expect(page.getByText('Нет доступа', { exact: true })).toHaveCount(0);
+
+    await page.goto(`${service.origin}/chats/${chatId}`);
+    await page.getByRole('button', { name: 'Файлы проекта', exact: true }).click();
+    await page.getByLabel('Найти файл').fill('package.json');
+    await page
+      .getByRole('listitem', { name: 'package.json', exact: true })
+      .getByRole('button', { name: 'package.json', exact: true })
+      .click();
+    await expect(page.locator('.chat-file-path')).toHaveText('package.json');
+    await expect(page.locator('.view-lines')).toContainText('"name": "demo"');
   } finally {
     if (app) await app.close();
     if (service) await service.stop();

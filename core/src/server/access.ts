@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { migrateRun } from '../migrate.js';
 import type { CoreApi } from '../model/api.js';
 import type { ChatFile } from '../model/chat.js';
 import type { CoreCommand, CoreEvent } from '../model/protocol.js';
 import type { RunFile } from '../model/run.js';
+import { isInside } from '../files.js';
 import { RunStore } from '../store.js';
 import { CORE_CALLS } from './call-registry.js';
 
@@ -112,6 +114,122 @@ function canonicalProject(context: AccessContext, value: unknown): string {
   }
 }
 
+export interface RunFilesAccess {
+  readonly root: string;
+  readonly runId: string;
+  readonly projectPath: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+export function isRunFilesPath(context: AccessContext, value: unknown): boolean {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+  const worktrees = path.normalize(context.store.worktreesDir());
+  const candidate = path.normalize(value);
+  return candidate === worktrees || isInside(worktrees, candidate);
+}
+
+function readIndexedRunFile(file: string, id: string): RunFile | null {
+  try {
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Parameters<typeof migrateRun>[0] | null;
+    return stored?.id === id ? migrateRun(stored) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findIndexedRunByRoot(dataDir: string, requested: string): RunFile | undefined {
+  const index: unknown = JSON.parse(fs.readFileSync(path.join(dataDir, 'runs.json'), 'utf8'));
+  if (!Array.isArray(index)) forbidden();
+  for (const entry of index as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { id, runJsonPath } = entry as { id?: unknown; runJsonPath?: unknown };
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) continue;
+    const backup = path.join(dataDir, 'runs', `${id}.json`);
+    // Как в RunStore, файл из индекса нужен только для старых прогонов без читаемой копии в каталоге данных.
+    const legacy = typeof runJsonPath === 'string' && runJsonPath !== backup ? runJsonPath : undefined;
+    const run = readIndexedRunFile(backup, id) ?? (legacy ? readIndexedRunFile(legacy, id) : null);
+    const root = run?.root?.dir ?? run?.worktreePath;
+    if (run && typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested) return run;
+  }
+}
+
+export function admitRunFiles(context: AccessContext, args: unknown[]): RunFilesAccess {
+  try {
+    const value = args[0];
+    if (typeof value !== 'string' || !path.isAbsolute(value) || !isRunFilesPath(context, value)) forbidden();
+    const requested = path.normalize(value as string);
+    const worktrees = path.normalize(context.store.worktreesDir());
+    if (path.dirname(requested) !== worktrees) forbidden();
+
+    const found = findIndexedRunByRoot(context.dataDir, requested);
+    if (!found || found.workspace !== 'worktree' || found.workspacePending || found.worktreeRemoved) forbidden();
+    const projectPath = canonicalProject(context, found.projectPath);
+
+    const realDataDir = fs.realpathSync(context.dataDir);
+    const realWorktrees = fs.realpathSync(worktrees);
+    if (realWorktrees !== path.join(realDataDir, 'worktrees')) forbidden();
+    const rootStat = fs.lstatSync(requested);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) forbidden();
+    const root = fs.realpathSync(requested);
+    if (root !== requested) forbidden();
+    const stat = fs.statSync(root);
+    if (!stat.isDirectory() || stat.dev !== rootStat.dev || stat.ino !== rootStat.ino) forbidden();
+    return { root, runId: found.id, projectPath, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (error instanceof AccessError) throw error;
+    forbidden();
+  }
+}
+
+export function sameRunFilesAccess(left: RunFilesAccess, right: RunFilesAccess): boolean {
+  return (
+    left.root === right.root &&
+    left.runId === right.runId &&
+    left.projectPath === right.projectPath &&
+    left.dev === right.dev &&
+    left.ino === right.ino
+  );
+}
+
+function resolveRunFilePath(access: RunFilesAccess, value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    !value ||
+    path.isAbsolute(value) ||
+    value.split(path.sep).some((component) => !component || component === '.' || component === '..')
+  )
+    forbidden();
+  const candidate = path.resolve(access.root, value as string);
+  if (!isInside(access.root, candidate)) forbidden();
+  try {
+    const real = fs.realpathSync(candidate);
+    if (!isInside(access.root, real)) forbidden();
+    return real;
+  } catch (error) {
+    if (error instanceof AccessError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return candidate;
+    forbidden();
+  }
+}
+
+export function checkRunFilePath(access: RunFilesAccess, value: unknown): void {
+  resolveRunFilePath(access, value);
+}
+
+export function filterRunFileList(access: RunFilesAccess, result: unknown): unknown {
+  if (!Array.isArray(result)) return [];
+  return result.filter((value): value is string => {
+    if (typeof value !== 'string') return false;
+    try {
+      const real = resolveRunFilePath(access, value);
+      return fs.statSync(real, { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+      return false;
+    }
+  });
+}
+
 function admitCommand(context: AccessContext, value: unknown): CallScope {
   if (!value || typeof value !== 'object') forbidden();
   const command = value as CoreCommand;
@@ -140,6 +258,29 @@ function admitCommand(context: AccessContext, value: unknown): CallScope {
   return [canonicalProject(context, run.projectPath)];
 }
 
+export interface CallAdmission {
+  readonly scope: CallScope;
+  readonly runFiles?: RunFilesAccess;
+}
+
+function projectOrRunFiles(context: AccessContext, args: unknown[]): CallAdmission {
+  const value = args[0];
+  if (typeof value === 'string' && context.allowProject(value)) {
+    const projectPath = canonicalProject(context, value);
+    if (!isRunFilesPath(context, value) || path.normalize(value) === projectPath) return { scope: [projectPath] };
+  }
+  if (isRunFilesPath(context, value)) {
+    const runFiles = admitRunFiles(context, args);
+    return { scope: [runFiles.projectPath], runFiles };
+  }
+  return { scope: [canonicalProject(context, value)] };
+}
+
+export function admitCallDetails(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallAdmission {
+  if (CORE_CALLS[method].access === 'projectOrRunFiles') return projectOrRunFiles(context, args);
+  return { scope: admitCall(context, method, args) };
+}
+
 export function admitCall(context: AccessContext, method: keyof CoreApi, args: unknown[]): CallScope {
   switch (CORE_CALLS[method].access) {
     case 'run': {
@@ -154,6 +295,8 @@ export function admitCall(context: AccessContext, method: keyof CoreApi, args: u
     }
     case 'project':
       return [canonicalProject(context, args[0])];
+    case 'projectOrRunFiles':
+      return projectOrRunFiles(context, args).scope;
     case 'optionalProject':
       return args[0] === undefined ? 'owner' : [canonicalProject(context, args[0])];
     case 'command':

@@ -802,6 +802,181 @@ test('мост: вызов ядра, одинаковый forbidden, неизв�
   assert.equal(calls, 1);
 });
 
+test('мост: проект внутри worktrees читается без записи прогона', linux, async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-data-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const projectPath = path.join(dataDir, 'worktrees', 'saved-project');
+  fs.mkdirSync(projectPath, { recursive: true });
+  fs.writeFileSync(path.join(projectPath, 'visible.txt'), 'файл проекта');
+  const { host, close } = await startTestHost({ dataDir, project: { path: projectPath } });
+  t.after(close);
+
+  const listed = await host.callCore('listChatFiles', [projectPath]);
+  assert.equal(listed.status, 200);
+  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
+  const read = await host.callCore('readChatFile', [projectPath, 'visible.txt']);
+  assert.equal(read.status, 200);
+  assert.equal(read.reply.ok && (read.reply.result as { text: string }).text, 'файл проекта');
+});
+
+test('мост: файлы worktree читаются без расширения проектного допуска', linux, async (t) => {
+  const { host, core, dataDir, project } = await fixture(t);
+  const worktree = path.join(dataDir, 'worktrees', 'project-files');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'visible.txt'), 'содержимое worktree');
+  fs.writeFileSync(path.join(dataDir, 'secret.txt'), 'секрет');
+  fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(worktree, 'outside.txt'));
+  const run = waitingRunFixture(dataDir, project.path, { id: 'files-run', next: 'gate1', worktreePath: worktree });
+  const readFileSync = t.mock.method(fs, 'readFileSync');
+  const indexReads = () => readFileSync.mock.calls.filter((call) => call.arguments[0] === path.join(dataDir, 'runs.json')).length;
+  let coreCalls = 0;
+  const listChatFiles = core.listChatFiles.bind(core);
+  const readChatFile = core.readChatFile.bind(core);
+  core.listChatFiles = async (root) => {
+    coreCalls++;
+    return listChatFiles(root);
+  };
+  core.readChatFile = async (root, rel) => {
+    coreCalls++;
+    return readChatFile(root, rel);
+  };
+
+  const listed = await host.callCore('listChatFiles', [worktree]);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.reply.ok, true);
+  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
+  assert.equal(indexReads(), 2);
+  const read = await host.callCore('readChatFile', [worktree, 'visible.txt']);
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.reply.ok && (read.reply.result as { text: string }).text, 'содержимое worktree');
+  assert.equal(indexReads(), 3);
+  assert.equal(coreCalls, 2);
+
+  const projectFiles = await host.callCore('listChatFiles', [project.path]);
+  assert.equal(projectFiles.status, 200);
+  assert.ok(projectFiles.reply.ok && (projectFiles.reply.result as string[]).includes('package.json'));
+  const missing = await host.callCore('readChatFile', [worktree, 'missing.txt']);
+  assert.equal(missing.status, 200);
+  assert.equal(missing.reply.ok, false);
+  assert.equal(!missing.reply.ok && missing.reply.error.code, 'error');
+
+  for (const rel of ['../secret.txt', 'outside.txt', path.join(dataDir, 'secret.txt')]) {
+    const denied = await host.callCore('readChatFile', [worktree, rel]);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(denied.reply, { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
+  }
+  assert.equal(coreCalls, 4);
+  const withRequestId = await host.callCore('readChatFile', [worktree, 'visible.txt'], { requestId: crypto.randomUUID() });
+  assert.equal(withRequestId.status, 400);
+  assert.equal(coreCalls, 4);
+  const otherMethod = await host.callCore('getProjectConfig', [worktree]);
+  assert.equal(otherMethod.status, 403);
+  assert.equal(coreCalls, 4);
+
+  core.kernel.store.forget(run.id);
+  for (const method of ['listChatFiles', 'readChatFile'] as const) {
+    const args = method === 'listChatFiles' ? [worktree] : [worktree, 'visible.txt'];
+    const denied = await host.callCore(method, args);
+    assert.equal(denied.status, 403);
+  }
+  assert.equal(coreCalls, 4);
+});
+
+test('мост: список worktree проверяет свежую запись и тождественность каталога перед ответом', linux, async (t) => {
+  const { host, core, dataDir, project } = await fixture(t);
+  const worktree = path.join(dataDir, 'worktrees', 'changing-files');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'первый');
+  let run = waitingRunFixture(dataDir, project.path, { id: 'changing-files', next: 'gate1', worktreePath: worktree });
+  const listChatFiles = core.listChatFiles.bind(core);
+  let entered!: () => void;
+  let release!: () => void;
+  let holding = false;
+  core.listChatFiles = async (root) => {
+    if (holding) {
+      entered();
+      await new Promise<void>((resolve) => (release = resolve));
+    }
+    return listChatFiles(root);
+  };
+
+  holding = true;
+  let enteredCall = new Promise<void>((resolve) => (entered = resolve));
+  let pending = host.callCore('listChatFiles', [worktree]);
+  await enteredCall;
+  core.kernel.store.forget(run.id);
+  release();
+  assert.equal((await pending).status, 403);
+
+  run = waitingRunFixture(dataDir, project.path, { id: run.id, next: 'gate1', worktreePath: worktree });
+  holding = true;
+  enteredCall = new Promise<void>((resolve) => (entered = resolve));
+  pending = host.callCore('listChatFiles', [worktree]);
+  await enteredCall;
+  const previous = `${worktree}-previous`;
+  fs.renameSync(worktree, previous);
+  t.after(() => fs.rmSync(previous, { recursive: true, force: true }));
+  fs.mkdirSync(worktree);
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'второй');
+  release();
+  assert.equal((await pending).status, 403);
+  assert.ok(core.kernel.store.load(run.id));
+});
+
+test('мост: общая папка фильтрует ссылки, а внутренний openspec остаётся читаемым', linux, async (t) => {
+  const { host, core, dataDir, project } = await fixture(t);
+  const shared = path.join(dataDir, 'worktrees', 'shared-files');
+  const main = path.join(shared, 'main');
+  fs.mkdirSync(path.join(main, 'openspec'), { recursive: true });
+  fs.writeFileSync(path.join(shared, 'shared.txt'), 'общий файл');
+  fs.writeFileSync(path.join(main, 'main.txt'), 'основной репозиторий');
+  fs.writeFileSync(path.join(main, 'openspec', 'internal.txt'), 'внутренняя ссылка');
+  fs.symlinkSync(path.join('main', 'openspec'), path.join(shared, 'openspec'));
+  fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(shared, 'outside.txt'));
+  fs.writeFileSync(path.join(dataDir, 'secret.txt'), 'секрет');
+  const run = waitingRunFixture(dataDir, project.path, {
+    id: 'shared-run',
+    next: 'gate1',
+    worktreePath: main,
+    root: { path: project.path, dir: shared, main: 'main' },
+  });
+
+  const listed = await host.callCore('listChatFiles', [shared]);
+  assert.equal(listed.status, 200);
+  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('shared.txt'));
+  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('main/main.txt'));
+  const internal = await host.callCore('readChatFile', [shared, 'openspec/internal.txt']);
+  assert.equal(internal.status, 200);
+  assert.equal(internal.reply.ok && (internal.reply.result as { text: string }).text, 'внутренняя ссылка');
+  const outside = await host.callCore('readChatFile', [shared, 'outside.txt']);
+  assert.equal(outside.status, 403);
+
+  const listChatFiles = core.listChatFiles.bind(core);
+  core.listChatFiles = async (root) => {
+    if (root !== shared) return listChatFiles(root);
+    return ['shared.txt', 'openspec/internal.txt', 'outside.txt', 'missing.txt', '../secret.txt', path.join(dataDir, 'secret.txt')];
+  };
+  const filtered = await host.callCore('listChatFiles', [shared]);
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.reply.ok && filtered.reply.result, ['shared.txt', 'openspec/internal.txt']);
+
+  core.listChatFiles = listChatFiles;
+  fs.rmSync(shared, { recursive: true, force: true });
+  fs.symlinkSync(project.path, shared, 'dir');
+  let calls = 0;
+  core.listChatFiles = async (root) => {
+    calls++;
+    return listChatFiles(root);
+  };
+  for (const method of ['listChatFiles', 'readChatFile'] as const) {
+    const args = method === 'listChatFiles' ? [shared] : [shared, 'shared.txt'];
+    const replaced = await host.callCore(method, args);
+    assert.equal(replaced.status, 403);
+  }
+  assert.equal(calls, 0);
+  assert.ok(core.kernel.store.load(run.id));
+});
+
 test('мост: тело больше 32 МиБ отклоняется до разбора', linux, async (t) => {
   const { origin, browser } = await fixture(t);
   const response = await browser.request(origin, '/api/core/getRun', {

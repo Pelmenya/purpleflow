@@ -5,7 +5,18 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ChatFile, ChatSummary, ProjectListItem, RunFile } from './types.js';
 import { waitingRunFixture } from './server-testkit.test.js';
-import { AccessError, admitCall, admitEvent, createAccessContext, filterResult, readChatSubject, redactSecrets } from './server/access.js';
+import {
+  AccessError,
+  admitCall,
+  admitCallDetails,
+  admitEvent,
+  admitRunFiles,
+  createAccessContext,
+  filterResult,
+  filterRunFileList,
+  readChatSubject,
+  redactSecrets,
+} from './server/access.js';
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-access-'));
@@ -66,6 +77,124 @@ test('допуск: чужие прогоны, чаты, проекты и ко�
   denied(() => admitCall(context, 'detectProject', [foreign]));
   denied(() => admitCall(context, 'dispatch', startInput(foreign)));
   denied(() => admitCall(context, 'dispatch', [{ type: 'gate.approve', runId: foreignRun.id }]));
+});
+
+test('допуск: файлы читаются из актуальной рабочей копии и общей папки прогона', (t) => {
+  const { dataDir, allowed, foreign, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'allowed-change');
+  const shared = path.join(context.store.worktreesDir(), 'shared-change');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.mkdirSync(path.join(shared, 'main'), { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'файл');
+  const own = waitingRunFixture(dataDir, allowed, { id: 'own-files', next: 'gate1', worktreePath: worktree });
+  waitingRunFixture(dataDir, allowed, {
+    id: 'shared-files',
+    next: 'gate1',
+    worktreePath: path.join(shared, 'main'),
+    root: { path: allowed, dir: shared, main: 'main' },
+  });
+  const foreignWorktree = path.join(context.store.worktreesDir(), 'foreign-change');
+  fs.mkdirSync(foreignWorktree);
+  waitingRunFixture(dataDir, foreign, { id: 'foreign-files', next: 'gate1', worktreePath: foreignWorktree });
+  const load = t.mock.method(context.store, 'load');
+
+  assert.deepEqual(admitCall(context, 'listChatFiles', [worktree]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [worktree, 'file.txt']), [allowed]);
+  assert.deepEqual(admitCall(context, 'listChatFiles', [shared]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [shared, 'main/file.txt']), [allowed]);
+  assert.deepEqual(admitCall(context, 'listChatFiles', [allowed]), [allowed]);
+  assert.deepEqual(admitCall(context, 'readChatFile', [allowed, 'file.txt']), [allowed]);
+
+  denied(() => admitCall(context, 'listChatFiles', [foreignWorktree]));
+  denied(() => admitCall(context, 'readChatFile', [foreignWorktree, 'file.txt']));
+  denied(() => admitCall(context, 'listChatFiles', [path.join(context.store.worktreesDir(), 'unknown')]));
+  denied(() => admitCall(context, 'readChatFile', [path.join(shared, 'main'), 'file.txt']));
+  denied(() => admitCall(context, 'getProjectConfig', [own.worktreePath]));
+
+  context.store.save({ ...own, workspacePending: true });
+  denied(() => admitCall(context, 'listChatFiles', [worktree]));
+  context.store.save({ ...own, workspacePending: false, worktreeRemoved: true });
+  denied(() => admitCall(context, 'readChatFile', [worktree, 'file.txt']));
+  context.store.save({ ...own, workspacePending: false, worktreeRemoved: false, workspace: 'branch' });
+  denied(() => admitCall(context, 'listChatFiles', [worktree]));
+  assert.equal(load.mock.callCount(), 0);
+});
+
+test('допуск: проект внутри worktrees сохраняет обычный доступ к файлам', (t) => {
+  const { dataDir } = fixture(t);
+  const direct = path.join(dataDir, 'worktrees', 'direct-project');
+  const nested = path.join(dataDir, 'worktrees', 'group', 'nested-project');
+  const sibling = path.join(dataDir, 'worktrees', 'foreign-project');
+  for (const projectPath of [direct, nested, sibling]) {
+    fs.mkdirSync(projectPath, { recursive: true });
+    fs.writeFileSync(path.join(projectPath, 'file.txt'), 'файл');
+  }
+  const context = createAccessContext({ dataDir, allowProject: (candidate) => candidate === direct || candidate === nested });
+
+  for (const projectPath of [direct, nested]) {
+    for (const method of ['listChatFiles', 'readChatFile'] as const) {
+      const args = method === 'listChatFiles' ? [projectPath] : [projectPath, 'file.txt'];
+      assert.deepEqual(admitCall(context, method, args), [projectPath]);
+      const admission = admitCallDetails(context, method, args);
+      assert.deepEqual(admission.scope, [projectPath]);
+      assert.equal(admission.runFiles, undefined);
+    }
+  }
+  for (const method of ['listChatFiles', 'readChatFile'] as const) {
+    const args = method === 'listChatFiles' ? [sibling] : [sibling, 'file.txt'];
+    denied(() => admitCall(context, method, args));
+    denied(() => admitCallDetails(context, method, args));
+  }
+});
+
+test('допуск: фильтр файлов канонизирует путь один раз и отбрасывает недопустимые записи', (t) => {
+  const { dataDir, allowed, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'filtered-files');
+  fs.mkdirSync(path.join(worktree, 'directory'), { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'файл');
+  fs.writeFileSync(path.join(dataDir, 'secret.txt'), 'секрет');
+  fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(worktree, 'outside.txt'));
+  waitingRunFixture(dataDir, allowed, { id: 'filtered-files', next: 'gate1', worktreePath: worktree });
+  const access = admitRunFiles(context, [worktree]);
+  const existsSync = t.mock.method(fs, 'existsSync');
+  const realpathSync = t.mock.method(fs, 'realpathSync');
+  const statSync = t.mock.method(fs, 'statSync');
+
+  assert.deepEqual(filterRunFileList(access, ['file.txt']), ['file.txt']);
+  assert.equal(existsSync.mock.callCount(), 0);
+  assert.equal(realpathSync.mock.callCount(), 1);
+  assert.equal(statSync.mock.callCount(), 1);
+  assert.deepEqual(
+    filterRunFileList(access, [
+      'file.txt',
+      'missing.txt',
+      'outside.txt',
+      'directory',
+      '',
+      '.',
+      '..',
+      '../secret.txt',
+      path.join(dataDir, 'secret.txt'),
+    ]),
+    ['file.txt'],
+  );
+});
+
+test('допуск файлов: индекс читается один раз, старый прогон работает без копии в каталоге данных', (t) => {
+  const { dataDir, allowed, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'old-change');
+  waitingRunFixture(dataDir, allowed, { id: 'old-files', next: 'gate1', worktreePath: worktree });
+  fs.unlinkSync(path.join(dataDir, 'runs', 'old-files.json'));
+  waitingRunFixture(dataDir, allowed, {
+    id: 'new-files',
+    next: 'gate1',
+    worktreePath: path.join(context.store.worktreesDir(), 'new-change'),
+  });
+  const index = path.join(dataDir, 'runs.json');
+  const read = t.mock.method(fs, 'readFileSync');
+
+  assert.deepEqual(admitCall(context, 'listChatFiles', [worktree]), [allowed]);
+  assert.equal(read.mock.calls.filter((call) => call.arguments[0] === index).length, 1);
 });
 
 test('допуск: списки оставляют только допущенные проекты и чаты без проекта', (t) => {
