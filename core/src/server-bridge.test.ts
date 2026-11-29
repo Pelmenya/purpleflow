@@ -200,6 +200,31 @@ test('мост: сбой записи done отвечает outcome-unknown и �
   assert.equal(calls, 1);
 });
 
+test('мост: HTTP-статус NaN в повторной записи даёт outcome-unknown без вызова ядра', linux, async (t) => {
+  const { origin, browser, core, dataDir } = await fixture(t);
+  const requestId = crypto.randomUUID();
+  const args = [{}];
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  const ledger = openCallLedger(dataDir);
+  const fingerprint = ledger.fingerprint('createChat', args, undefined);
+  await ledger.writeDone(requestId, {
+    fingerprint,
+    scope: 'owner',
+    status: NaN,
+    reply: { ok: true, result: undefined },
+  });
+  let calls = 0;
+  core.createChat = async () => {
+    calls++;
+    throw new Error('Ядро вызвано');
+  };
+
+  const response = await postCore(browser, origin, 'createChat', { args, requestId });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await decode(response), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal(calls, 0);
+});
+
 test('мост: dispatch(run.start) после потери ответа не создаёт второй прогон', linux, async (t) => {
   const { origin, browser, core, project } = await fixture(t);
   let calls = 0;

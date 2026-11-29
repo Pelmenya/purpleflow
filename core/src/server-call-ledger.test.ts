@@ -90,6 +90,25 @@ test('журнал: битый и нечитаемый файл отличают
   await assert.rejects(ledger.read(unreadableId), CallLedgerReadError);
 });
 
+test('журнал: HTTP-статус done конечный, целый и находится в диапазоне 100–599', async (t) => {
+  const { ledger } = fixture(t);
+  const call = { fingerprint: ledger.fingerprint('createChat', [{}], undefined), scope: 'owner' as const };
+
+  for (const status of [NaN, Infinity, -Infinity, 200.5, 99, 600]) {
+    const requestId = crypto.randomUUID();
+    await ledger.writeDone(requestId, { ...call, status, reply: { ok: true, result: undefined } });
+    await assert.rejects(ledger.read(requestId), CallLedgerReadError, `HTTP-статус ${status}`);
+  }
+
+  for (const status of [100, 599]) {
+    const requestId = crypto.randomUUID();
+    await ledger.writeDone(requestId, { ...call, status, reply: { ok: true, result: undefined } });
+    const stored = await ledger.read(requestId);
+    assert.equal(stored?.state, 'done');
+    if (stored?.state === 'done') assert.equal(stored.status, status);
+  }
+});
+
 test('журнал: существующий журнал без читаемого ключа не получает новый ключ', (t) => {
   const { dataDir } = fixture(t);
   const keyFile = path.join(dataDir, 'server', 'calls.key');

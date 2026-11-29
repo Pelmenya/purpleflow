@@ -73,7 +73,16 @@ function parseEntry(text: string): CallLedgerEntry {
     throw new Error('Некорректная запись');
   }
   if (entry.state === 'pending') return value as PendingCall;
-  if (entry.state === 'done' && typeof entry.status === 'number' && validReply(entry.reply)) return value as DoneCall;
+  if (
+    entry.state === 'done' &&
+    typeof entry.status === 'number' &&
+    Number.isInteger(entry.status) &&
+    entry.status >= 100 &&
+    entry.status <= 599 &&
+    validReply(entry.reply)
+  ) {
+    return value as DoneCall;
+  }
   throw new Error('Некорректная запись');
 }
 
