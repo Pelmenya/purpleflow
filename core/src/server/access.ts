@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { migrateRun } from '../migrate.js';
 import type { CoreApi } from '../model/api.js';
 import type { ChatFile } from '../model/chat.js';
 import type { CoreCommand, CoreEvent } from '../model/protocol.js';
@@ -128,6 +129,31 @@ export function isRunFilesPath(context: AccessContext, value: unknown): boolean 
   return candidate === worktrees || isInside(worktrees, candidate);
 }
 
+function readIndexedRunFile(file: string, id: string): RunFile | null {
+  try {
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Parameters<typeof migrateRun>[0] | null;
+    return stored?.id === id ? migrateRun(stored) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findIndexedRunByRoot(dataDir: string, requested: string): RunFile | undefined {
+  const index: unknown = JSON.parse(fs.readFileSync(path.join(dataDir, 'runs.json'), 'utf8'));
+  if (!Array.isArray(index)) forbidden();
+  for (const entry of index as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { id, runJsonPath } = entry as { id?: unknown; runJsonPath?: unknown };
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) continue;
+    const backup = path.join(dataDir, 'runs', `${id}.json`);
+    // Как в RunStore, файл из индекса нужен только для старых прогонов без читаемой копии в каталоге данных.
+    const legacy = typeof runJsonPath === 'string' && runJsonPath !== backup ? runJsonPath : undefined;
+    const run = readIndexedRunFile(backup, id) ?? (legacy ? readIndexedRunFile(legacy, id) : null);
+    const root = run?.root?.dir ?? run?.worktreePath;
+    if (run && typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested) return run;
+  }
+}
+
 export function admitRunFiles(context: AccessContext, args: unknown[]): RunFilesAccess {
   try {
     const value = args[0];
@@ -136,10 +162,7 @@ export function admitRunFiles(context: AccessContext, args: unknown[]): RunFiles
     const worktrees = path.normalize(context.store.worktreesDir());
     if (path.dirname(requested) !== worktrees) forbidden();
 
-    const found = context.store.listFull().find((run) => {
-      const root = run.root?.dir ?? run.worktreePath;
-      return typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested;
-    });
+    const found = findIndexedRunByRoot(context.dataDir, requested);
     if (!found || found.workspace !== 'worktree' || found.workspacePending || found.worktreeRemoved) forbidden();
     const projectPath = canonicalProject(context, found.projectPath);
 

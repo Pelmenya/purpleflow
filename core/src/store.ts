@@ -120,12 +120,6 @@ export class RunStore {
     }
   }
 
-  listFull(): RunFile[] {
-    return this.readIndex()
-      .map((entry) => this.readOf(entry))
-      .filter((run): run is RunFile => run !== null);
-  }
-
   list(): RunSummary[] {
     return this.readIndex().map((e) => {
       const r = this.readOf(e);

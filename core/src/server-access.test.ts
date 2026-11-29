@@ -152,6 +152,23 @@ test('допуск: фильтр файлов канонизирует путь 
   );
 });
 
+test('допуск файлов: индекс читается один раз, старый прогон работает без копии в каталоге данных', (t) => {
+  const { dataDir, allowed, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'old-change');
+  waitingRunFixture(dataDir, allowed, { id: 'old-files', next: 'gate1', worktreePath: worktree });
+  fs.unlinkSync(path.join(dataDir, 'runs', 'old-files.json'));
+  waitingRunFixture(dataDir, allowed, {
+    id: 'new-files',
+    next: 'gate1',
+    worktreePath: path.join(context.store.worktreesDir(), 'new-change'),
+  });
+  const index = path.join(dataDir, 'runs.json');
+  const read = t.mock.method(fs, 'readFileSync');
+
+  assert.deepEqual(admitCall(context, 'listChatFiles', [worktree]), [allowed]);
+  assert.equal(read.mock.calls.filter((call) => call.arguments[0] === index).length, 1);
+});
+
 test('допуск: списки оставляют только допущенные проекты и чаты без проекта', (t) => {
   const { allowed, foreign, context } = fixture(t);
   const ownRun = waitingRunFixture(context.dataDir, allowed, { id: 'own-run', next: 'gate1' });
