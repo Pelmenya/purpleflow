@@ -85,6 +85,7 @@ test('допуск: файлы читаются из актуальной раб
   const foreignWorktree = path.join(context.store.worktreesDir(), 'foreign-change');
   fs.mkdirSync(foreignWorktree);
   waitingRunFixture(dataDir, foreign, { id: 'foreign-files', next: 'gate1', worktreePath: foreignWorktree });
+  const load = t.mock.method(context.store, 'load');
 
   assert.deepEqual(admitCall(context, 'listChatFiles', [worktree]), [allowed]);
   assert.deepEqual(admitCall(context, 'readChatFile', [worktree, 'file.txt']), [allowed]);
@@ -105,6 +106,7 @@ test('допуск: файлы читаются из актуальной раб
   denied(() => admitCall(context, 'readChatFile', [worktree, 'file.txt']));
   context.store.save({ ...own, workspacePending: false, worktreeRemoved: false, workspace: 'branch' });
   denied(() => admitCall(context, 'listChatFiles', [worktree]));
+  assert.equal(load.mock.callCount(), 0);
 });
 
 test('допуск: списки оставляют только допущенные проекты и чаты без проекта', (t) => {

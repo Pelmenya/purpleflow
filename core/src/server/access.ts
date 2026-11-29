@@ -136,16 +136,10 @@ export function admitRunFiles(context: AccessContext, args: unknown[]): RunFiles
     const worktrees = path.normalize(context.store.worktreesDir());
     if (path.dirname(requested) !== worktrees) forbidden();
 
-    let found: RunFile | undefined;
-    for (const summary of context.store.list()) {
-      const run = context.store.load(summary.id);
-      if (!run) continue;
+    const found = context.store.listFull().find((run) => {
       const root = run.root?.dir ?? run.worktreePath;
-      if (typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested) {
-        found = run;
-        break;
-      }
-    }
+      return typeof root === 'string' && path.isAbsolute(root) && path.normalize(root) === requested;
+    });
     if (!found || found.workspace !== 'worktree' || found.workspacePending || found.worktreeRemoved) forbidden();
     const projectPath = canonicalProject(context, found.projectPath);
 
