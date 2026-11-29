@@ -5,7 +5,17 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ChatFile, ChatSummary, ProjectListItem, RunFile } from './types.js';
 import { waitingRunFixture } from './server-testkit.test.js';
-import { AccessError, admitCall, admitEvent, createAccessContext, filterResult, readChatSubject, redactSecrets } from './server/access.js';
+import {
+  AccessError,
+  admitCall,
+  admitEvent,
+  admitRunFiles,
+  createAccessContext,
+  filterResult,
+  filterRunFileList,
+  readChatSubject,
+  redactSecrets,
+} from './server/access.js';
 
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'purpleflow-access-'));
@@ -107,6 +117,39 @@ test('допуск: файлы читаются из актуальной раб
   context.store.save({ ...own, workspacePending: false, worktreeRemoved: false, workspace: 'branch' });
   denied(() => admitCall(context, 'listChatFiles', [worktree]));
   assert.equal(load.mock.callCount(), 0);
+});
+
+test('допуск: фильтр файлов канонизирует путь один раз и отбрасывает недопустимые записи', (t) => {
+  const { dataDir, allowed, context } = fixture(t);
+  const worktree = path.join(context.store.worktreesDir(), 'filtered-files');
+  fs.mkdirSync(path.join(worktree, 'directory'), { recursive: true });
+  fs.writeFileSync(path.join(worktree, 'file.txt'), 'файл');
+  fs.writeFileSync(path.join(dataDir, 'secret.txt'), 'секрет');
+  fs.symlinkSync(path.join(dataDir, 'secret.txt'), path.join(worktree, 'outside.txt'));
+  waitingRunFixture(dataDir, allowed, { id: 'filtered-files', next: 'gate1', worktreePath: worktree });
+  const access = admitRunFiles(context, [worktree]);
+  const existsSync = t.mock.method(fs, 'existsSync');
+  const realpathSync = t.mock.method(fs, 'realpathSync');
+  const statSync = t.mock.method(fs, 'statSync');
+
+  assert.deepEqual(filterRunFileList(access, ['file.txt']), ['file.txt']);
+  assert.equal(existsSync.mock.callCount(), 0);
+  assert.equal(realpathSync.mock.callCount(), 1);
+  assert.equal(statSync.mock.callCount(), 1);
+  assert.deepEqual(
+    filterRunFileList(access, [
+      'file.txt',
+      'missing.txt',
+      'outside.txt',
+      'directory',
+      '',
+      '.',
+      '..',
+      '../secret.txt',
+      path.join(dataDir, 'secret.txt'),
+    ]),
+    ['file.txt'],
+  );
 });
 
 test('допуск: списки оставляют только допущенные проекты и чаты без проекта', (t) => {

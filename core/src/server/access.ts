@@ -169,7 +169,7 @@ export function sameRunFilesAccess(left: RunFilesAccess, right: RunFilesAccess):
   );
 }
 
-export function checkRunFilePath(access: RunFilesAccess, value: unknown): void {
+function resolveRunFilePath(access: RunFilesAccess, value: unknown): string {
   if (
     typeof value !== 'string' ||
     !value ||
@@ -179,14 +179,19 @@ export function checkRunFilePath(access: RunFilesAccess, value: unknown): void {
     forbidden();
   const candidate = path.resolve(access.root, value as string);
   if (!isInside(access.root, candidate)) forbidden();
-  if (!fs.existsSync(candidate)) return;
   try {
     const real = fs.realpathSync(candidate);
     if (!isInside(access.root, real)) forbidden();
+    return real;
   } catch (error) {
     if (error instanceof AccessError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return candidate;
     forbidden();
   }
+}
+
+export function checkRunFilePath(access: RunFilesAccess, value: unknown): void {
+  resolveRunFilePath(access, value);
 }
 
 export function filterRunFileList(access: RunFilesAccess, result: unknown): unknown {
@@ -194,9 +199,8 @@ export function filterRunFileList(access: RunFilesAccess, result: unknown): unkn
   return result.filter((value): value is string => {
     if (typeof value !== 'string') return false;
     try {
-      checkRunFilePath(access, value);
-      const real = fs.realpathSync(path.resolve(access.root, value));
-      return isInside(access.root, real) && fs.statSync(real).isFile();
+      const real = resolveRunFilePath(access, value);
+      return fs.statSync(real, { throwIfNoEntry: false })?.isFile() ?? false;
     } catch {
       return false;
     }
