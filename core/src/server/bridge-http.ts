@@ -75,7 +75,9 @@ function publicSettings(settings: ServerPublicSettings): Record<string, unknown>
       baseUrl: settings.proxy.baseUrl,
       codexBaseUrl: settings.proxy.codexBaseUrl,
       hasKey: settings.proxy.hasKey,
+      enabled: settings.proxy.enabled,
     },
+    unreadable: settings.unreadable,
   };
 }
 
@@ -197,7 +199,7 @@ export function createBridgeHandler(
       send(res, 403, 'Запрещено');
       return true;
     }
-    if (coreMethod !== 'runSnapshot' && !Object.hasOwn(CORE_CALLS, coreMethod)) {
+    if (!Object.hasOwn(CORE_CALLS, coreMethod) && !Object.hasOwn(TRANSPORT_CALLS, coreMethod)) {
       send(res, 404, 'Не найдено');
       return true;
     }
@@ -263,7 +265,9 @@ export function createBridgeHandler(
       commandType = command.type;
       kind = COMMAND_KINDS[command.type as keyof typeof COMMAND_KINDS];
     } else {
-      const call = coreMethod === 'runSnapshot' ? TRANSPORT_CALLS.runSnapshot : CORE_CALLS[coreMethod as keyof CoreApi];
+      const call = Object.hasOwn(TRANSPORT_CALLS, coreMethod)
+        ? TRANSPORT_CALLS[coreMethod as keyof typeof TRANSPORT_CALLS]
+        : CORE_CALLS[coreMethod as keyof CoreApi];
       kind = call.kind;
     }
     if ((kind === 'write') !== (requestId !== undefined)) {
@@ -284,7 +288,7 @@ export function createBridgeHandler(
         const result = await host.readRunSnapshot(args[0] as string);
         sendValue(res, 200, { ok: true, result });
       } else {
-        const { status, reply } = await host.callCore(coreMethod as keyof CoreApi, args, { requestId, expectedWaitId });
+        const { status, reply } = await host.callCore(coreMethod as Parameters<Host['callCore']>[0], args, { requestId, expectedWaitId });
         sendValue(res, status, reply);
       }
     } catch (error) {

@@ -894,8 +894,14 @@ test('мост: настройки не содержат apiKey и окруже�
   const text = await response.text();
   assert.equal(response.status, 200);
   assert.doesNotMatch(text, /proxy-secret-123|apiKey|agentEnv/);
-  assert.deepEqual(JSON.parse(text).proxy, { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true });
+  assert.deepEqual(JSON.parse(text).proxy, {
+    baseUrl: 'https://proxy.example',
+    codexBaseUrl: 'https://codex.example',
+    hasKey: true,
+    enabled: true,
+  });
   assert.equal(JSON.parse(text).claudeAuth, 'env');
+  assert.equal(JSON.parse(text).unreadable, false);
 
   const internal = host.settings!.applyPatch({ maxParallel: 6 });
   assert.equal(internal.proxy.enabled, true);
@@ -904,9 +910,284 @@ test('мост: настройки не содержат apiKey и окруже�
   const updatedText = await updatedResponse.text();
   const updated = JSON.parse(updatedText) as Record<string, unknown>;
   assert.equal(updated.maxParallel, 6);
-  assert.deepEqual(updated.proxy, { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true });
-  assert.equal('unreadable' in updated, false);
+  assert.deepEqual(updated.proxy, { baseUrl: 'https://proxy.example', codexBaseUrl: 'https://codex.example', hasKey: true, enabled: true });
+  assert.equal(updated.unreadable, false);
   assert.doesNotMatch(updatedText, /proxy-secret-123|apiKey|agentEnv/);
+});
+
+function makeSettingsKey(t: TestContext): string {
+  const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-settings-key-'));
+  t.after(() => fs.rmSync(keyDir, { recursive: true, force: true }));
+  const settingsKeyFile = path.join(keyDir, 'key');
+  fs.writeFileSync(settingsKeyFile, Buffer.alloc(32, 9), { mode: 0o600 });
+  return settingsKeyFile;
+}
+
+async function readPublicSettings(browser: Browser, origin: string): Promise<Record<string, unknown>> {
+  const response = await browser.request(origin, '/api/settings');
+  assert.equal(response.status, 200);
+  return JSON.parse(await response.text()) as Record<string, unknown>;
+}
+
+test('мост: операции настроек проверяют конверт, сессию и Origin', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const { origin, browser, host, dataDir } = await fixture(t, { settingsKeyFile });
+  const available = await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [] });
+  assert.equal(available.status, 200);
+  assert.deepEqual(await decode(available), { ok: true, result: true });
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'server', 'calls')), []);
+
+  const requestId = crypto.randomUUID();
+  const saved = await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 6 }], requestId });
+  assert.equal(saved.status, 200);
+  const savedReply = await decode(saved);
+  assert.equal(savedReply.ok, true);
+  if (savedReply.ok) {
+    const result = savedReply.result as Record<string, unknown>;
+    assert.equal(result.maxParallel, 6);
+    assert.deepEqual(result.proxy, { baseUrl: '', codexBaseUrl: '', hasKey: false, enabled: false });
+    assert.equal(result.unreadable, false);
+  }
+  assert.deepEqual(await decode(await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 6 }], requestId })), savedReply);
+
+  for (const body of [
+    { args: [{ maxParallel: 3 }] },
+    { args: [{ maxParallel: 3 }], requestId: 'не-uuid' },
+    { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID(), expectedWaitId: 'w1' },
+  ]) {
+    assert.equal((await postCoreRaw(browser, origin, 'settingsSet', body)).status, 400);
+  }
+  assert.equal((await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [], expectedWaitId: 'w1' })).status, 400);
+  assert.equal((await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [], requestId: crypto.randomUUID() })).status, 400);
+  assert.equal((await postCoreRaw(browser, origin, 'settingsSet', { args: [], requestId: crypto.randomUUID() })).status, 400);
+  assert.equal(
+    (await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() }, { Origin: 'https://foreign.example' })).status,
+    403,
+  );
+  assert.equal((await postCoreRaw(new Browser(), origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() })).status, 401);
+
+  for (const requestIdValue of [undefined, 'не-uuid']) {
+    const direct = await host.callCore('settingsSet', [{ maxParallel: 3 }], { requestId: requestIdValue });
+    assert.equal(direct.status, 400);
+    assert.deepEqual(direct.reply, { ok: false, error: { code: 'invalid', message: 'Некорректный идентификатор запроса' } });
+  }
+  assert.equal((await readPublicSettings(browser, origin)).maxParallel, 6);
+});
+
+test('мост: неверные настройки отклоняются до pending и не меняют снимок', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const { origin, browser, dataDir } = await fixture(t, { settingsKeyFile });
+  const patches: unknown[] = [
+    null,
+    { windowGlass: true },
+    { notify: true },
+    { sound: true },
+    { diagnostics: true },
+    { proxy: { baseUrl: 'https://proxy.example' } },
+    { account: null },
+    { agentEnv: { ANTHROPIC_API_KEY: 'secret' } },
+  ];
+  for (const patch of patches) {
+    const requestId = crypto.randomUUID();
+    const response = await postCoreRaw(browser, origin, 'settingsSet', { args: [patch], requestId });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await decode(response), { ok: false, error: { code: 'invalid', message: 'Некорректный патч настроек' } });
+    assert.equal(fs.existsSync(path.join(dataDir, 'server', 'calls', requestId)), false);
+  }
+  assert.equal((await readPublicSettings(browser, origin)).maxParallel, 2);
+});
+
+test('мост: настройки повторяют исходный ответ и сериализуют независимые патчи', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const first = await fixture(t, { settingsKeyFile });
+  const requestId = crypto.randomUUID();
+  const body = { args: [{ maxParallel: 6 }], requestId };
+  const saved = await postCoreRaw(first.browser, first.origin, 'settingsSet', body);
+  const savedReply = await decode(saved);
+  assert.equal(saved.status, 200);
+
+  const [parallel, timeout] = await Promise.all([
+    postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 3 }], requestId: crypto.randomUUID() }),
+    postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ testTimeoutMin: 17 }], requestId: crypto.randomUUID() }),
+  ]);
+  assert.equal(parallel.status, 200);
+  assert.equal(timeout.status, 200);
+  assert.equal((await readPublicSettings(first.browser, first.origin)).maxParallel, 3);
+  assert.equal((await readPublicSettings(first.browser, first.origin)).testTimeoutMin, 17);
+  assert.deepEqual(await decode(await postCoreRaw(first.browser, first.origin, 'settingsSet', body)), savedReply);
+  const conflict = await postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 8 }], requestId });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await decode(conflict), {
+    ok: false,
+    error: { code: 'request-conflict', message: 'Идентификатор запроса уже использован' },
+  });
+
+  const second = await restartFixture(t, first, { settingsKeyFile });
+  assert.deepEqual(await decode(await postCoreRaw(second.browser, second.origin, 'settingsSet', body)), savedReply);
+  const current = await readPublicSettings(second.browser, second.origin);
+  assert.equal(current.maxParallel, 3);
+  assert.equal(current.testTimeoutMin, 17);
+});
+
+test('мост: недоступный ключ настроек даёт сохранённый известный отказ без эффекта', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const { origin, browser, dataDir } = await fixture(t, { settingsKeyFile });
+  const initial = await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 5 }], requestId: crypto.randomUUID() });
+  assert.equal(initial.status, 200);
+  const snapshotFile = path.join(dataDir, 'server', 'settings.enc');
+  const snapshot = fs.readFileSync(snapshotFile);
+  fs.rmSync(settingsKeyFile);
+
+  assert.deepEqual(await decode(await postCoreRaw(browser, origin, 'settingsEncryptionAvailable', { args: [] })), { ok: true, result: false });
+  const requestId = crypto.randomUUID();
+  const body = { args: [{ maxParallel: 7 }], requestId };
+  const unavailable = await postCoreRaw(browser, origin, 'settingsSet', body);
+  assert.equal(unavailable.status, 503);
+  const failure = await decode(unavailable);
+  assert.deepEqual(failure, {
+    ok: false,
+    error: { code: 'settings-key-unavailable', message: 'Ключ шифрования настроек недоступен' },
+  });
+  assert.equal(fs.readFileSync(snapshotFile).equals(snapshot), true);
+  assert.equal((await readPublicSettings(browser, origin)).maxParallel, 5);
+  assert.equal((await readPublicSettings(browser, origin)).unreadable, true);
+  const stored = fs.readFileSync(path.join(dataDir, 'server', 'calls', requestId), 'utf8');
+  assert.match(stored, /settings-key-unavailable/);
+  assert.doesNotMatch(stored, /readKey|ENOENT/);
+
+  fs.writeFileSync(settingsKeyFile, Buffer.alloc(32, 9), { mode: 0o600 });
+  const repeated = await postCoreRaw(browser, origin, 'settingsSet', body);
+  assert.equal(repeated.status, 503);
+  assert.deepEqual(await decode(repeated), failure);
+  const recovered = await postCoreRaw(browser, origin, 'settingsSet', { args: [{ maxParallel: 7 }], requestId: crypto.randomUUID() });
+  assert.equal(recovered.status, 200);
+  assert.equal((await readPublicSettings(browser, origin)).maxParallel, 7);
+});
+
+test('мост: закрытие настроек до эффекта оставляет pending и прежний снимок', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const first = await fixture(t, { settingsKeyFile });
+  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 5 }], requestId: crypto.randomUUID() });
+  assert.equal(initial.status, 200);
+  const snapshotFile = path.join(first.dataDir, 'server', 'settings.enc');
+  const snapshot = fs.readFileSync(snapshotFile);
+  const applyPatch = first.host.settings!.applyPatch.bind(first.host.settings);
+  let entered = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  first.host.settings!.applyPatch = (async (value: unknown) => {
+    entered();
+    await gate;
+    return applyPatch(value);
+  }) as unknown as typeof applyPatch;
+  const requestId = crypto.randomUUID();
+  const body = { args: [{ maxParallel: 7 }], requestId };
+  const responsePromise = postCoreRaw(first.browser, first.origin, 'settingsSet', body);
+  await started;
+  const closing = first.host.close();
+  release();
+  const response = await responsePromise;
+  assert.equal(response.status, 503);
+  await closing;
+  assert.equal(fs.readFileSync(snapshotFile).equals(snapshot), true);
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  assert.equal((await openCallLedger(first.dataDir).read(requestId))?.state, 'pending');
+
+  const second = await restartFixture(t, first, { settingsKeyFile });
+  const repeated = await postCoreRaw(second.browser, second.origin, 'settingsSet', body);
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal((await readPublicSettings(second.browser, second.origin)).maxParallel, 5);
+});
+
+test('мост: закрытие после снимка настроек ждёт done и сохраняет ответ', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const first = await fixture(t, { settingsKeyFile });
+  const applyPatch = first.host.settings!.applyPatch.bind(first.host.settings);
+  let applied = () => {};
+  let release = () => {};
+  const snapshotWritten = new Promise<void>((resolve) => (applied = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const requestId = crypto.randomUUID();
+  first.host.settings!.applyPatch = (async (value: unknown) => {
+    const result = applyPatch(value);
+    const { openCallLedger } = await import('./server/call-ledger.js');
+    assert.equal((await openCallLedger(first.dataDir).read(requestId))?.state, 'pending');
+    applied();
+    await gate;
+    return result;
+  }) as unknown as typeof applyPatch;
+  const body = { args: [{ maxParallel: 7 }], requestId };
+  const responsePromise = postCoreRaw(first.browser, first.origin, 'settingsSet', body);
+  await snapshotWritten;
+  const closing = first.host.close();
+  release();
+  const response = await responsePromise;
+  assert.equal(response.status, 200);
+  const reply = await decode(response);
+  await closing;
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  assert.equal((await openCallLedger(first.dataDir).read(requestId))?.state, 'done');
+
+  const second = await restartFixture(t, first, { settingsKeyFile });
+  assert.deepEqual(await decode(await postCoreRaw(second.browser, second.origin, 'settingsSet', body)), reply);
+  assert.equal((await readPublicSettings(second.browser, second.origin)).maxParallel, 7);
+});
+
+test('мост: отказ done после снимка настроек запрещает повторную запись', linux, async (t) => {
+  const settingsKeyFile = makeSettingsKey(t);
+  const first = await fixture(t, { settingsKeyFile });
+  const initial = await postCoreRaw(first.browser, first.origin, 'settingsSet', { args: [{ maxParallel: 5 }], requestId: crypto.randomUUID() });
+  assert.equal(initial.status, 200);
+  const requestId = crypto.randomUUID();
+  const body = { args: [{ maxParallel: 7 }], requestId };
+  const rename = fs.promises.rename.bind(fs.promises);
+  let failed = false;
+  fs.promises.rename = async (oldPath, newPath) => {
+    const temporary = String(oldPath);
+    if (!failed && path.basename(temporary).startsWith(requestId) && fs.readFileSync(temporary, 'utf8').includes('"done"')) {
+      failed = true;
+      throw new Error('Сбой записи исхода с секретом');
+    }
+    return rename(oldPath, newPath);
+  };
+  t.after(() => {
+    fs.promises.rename = rename;
+  });
+  const response = await postCoreRaw(first.browser, first.origin, 'settingsSet', body);
+  assert.equal(response.status, 409);
+  assert.equal(failed, true);
+  fs.promises.rename = rename;
+  const snapshotFile = path.join(first.dataDir, 'server', 'settings.enc');
+  const snapshot = fs.readFileSync(snapshotFile);
+  const { openCallLedger } = await import('./server/call-ledger.js');
+  assert.equal((await openCallLedger(first.dataDir).read(requestId))?.state, 'pending');
+
+  const second = await restartFixture(t, first, { settingsKeyFile });
+  const repeated = await postCoreRaw(second.browser, second.origin, 'settingsSet', body);
+  assert.equal(repeated.status, 409);
+  assert.deepEqual(await decode(repeated), { ok: false, error: { code: 'outcome-unknown', message: 'Исход неизвестен' } });
+  assert.equal(fs.readFileSync(snapshotFile).equals(snapshot), true);
+  assert.equal((await readPublicSettings(second.browser, second.origin)).maxParallel, 7);
+});
+
+test('мост: выдача HTML-журнала редактирует секрет, сохранённый ядром', linux, async (t) => {
+  const secret = 'agent-log-secret-123';
+  const { origin, browser, core, dataDir, project } = await fixture(t, {
+    agentEnv: { ...process.env, ANTHROPIC_API_KEY: secret },
+  });
+  const run = waitingRunFixture(dataDir, project.path, { id: 'own-run', next: 'gate1' });
+  core.kernel.log(run, `Секретная строка ${secret}\n`);
+  const stored = await core.getLog(run.id);
+  assert.match(stored, new RegExp(secret));
+  const bridgeReply = await postCore(browser, origin, 'getLog', [run.id]);
+  assert.doesNotMatch(await bridgeReply.text(), new RegExp(secret));
+  const page = await browser.request(origin, `/legacy/runs/${run.id}/log`);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.doesNotMatch(html, new RegExp(secret));
+  assert.match(html, /Секретная строка \*\*\*/);
 });
 
 test('мост: секреты редактируются в результате, ошибке и событии', linux, async (t) => {
