@@ -243,7 +243,7 @@ export function waitGate(k: Kernel, run: RunFile, gate: GateId, message?: string
   const opening = !open || !run.waitId || run.status !== 'waiting';
   const choice = opening ? autopilotChoice(run, gate) : undefined;
   if (opening) {
-    if (!open || !run.waitId) run.waitId = crypto.randomUUID();
+    run.waitId = crypto.randomUUID();
     delete run.waitDecided;
     run.waitNeedsHuman = choice === 'plan' || choice === 'retry' ? false : true;
   }

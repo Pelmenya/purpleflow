@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { emptyUsage, type AgentResult, type AgentRunOptions } from './agents/common.js';
-import { halt, restore } from './engine.js';
+import { halt, restore, resume, stop } from './engine.js';
 import { decide, waitGate } from './gates.js';
 import { Orchestrator } from './orchestrator.js';
 import { liveCount, run as runProc } from './proc.js';
@@ -876,6 +876,30 @@ test('автопилот: ручное решение раньше отложе�
   assert.equal(current.gates.length, 1);
   assert.equal(current.gates[0]?.comment, undefined);
   assert.equal(current.status, 'running');
+});
+
+test('автопилот: возврат из остановки отклоняет запоздалое решение старой версии', unix, async (t) => {
+  const { k, save, drives } = gates(t);
+  const automatic = save({ status: 'running', next: 'implement', autopilot: true, implAttemptsUsed: 3, implAttemptsLimit: 3 });
+  waitGate(k, automatic, 'limit');
+  const firstWaitId = automatic.waitId;
+  assert.ok(firstWaitId);
+  assert.equal(k.mustLoad(automatic.id).autoRetried, true);
+
+  await stop(k, automatic.id);
+  assert.equal(k.mustLoad(automatic.id).status, 'stopped');
+  await resume(k, automatic.id);
+  const reopened = k.mustLoad(automatic.id);
+  assert.equal(reopened.status, 'waiting');
+  assert.equal(reopened.waitNeedsHuman, true);
+
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const current = k.mustLoad(automatic.id);
+  assert.notEqual(current.waitId, firstWaitId);
+  assert.equal(current.status, 'waiting');
+  assert.equal(current.next, 'limit');
+  assert.equal(current.gates.length, 0);
+  assert.deepEqual(drives, []);
 });
 
 test('автопилот: запоздалое завершение не переписывает новую версию', unix, async (t) => {
