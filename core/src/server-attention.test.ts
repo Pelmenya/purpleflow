@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { emptyUsage } from './agents/common.js';
 import { Orchestrator } from './orchestrator.js';
 import { attentionIntent, type AttentionIntent } from './server/attention.js';
-import { makeRepo, fakeClaude, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
+import { createServerApp } from './server/main.js';
+import { Browser, configFor, listen, makeRepo, fakeClaude, postCoreRaw, readCore, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
 import type { CoreSettings, RunFile } from './types.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
@@ -208,12 +209,25 @@ test('хост: intent неудачного старта и ожидания, ч
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
+  const origin = await listen(t, createServerApp(configFor(t, fixture.dataDir, fixture.project, fixture.settings), fixture.host));
+  const client = new Browser();
+  assert.equal((await client.login(origin)).status, 303);
   const events: { runId: string; intent: AttentionIntent | null }[] = [];
   const unsubscribe = fixture.host.onIntentChange((runId, intent) => events.push({ runId, intent }));
 
-  const started = await fixture.host.startTask('p1', { task: 'Задача', submissionId: crypto.randomUUID() });
-  assert.equal(started.status, 'started');
-  const failedId = started.status === 'started' ? started.runId : '';
+  const started = await postCoreRaw(client, origin, 'dispatch', {
+    args: [
+      {
+        type: 'run.start',
+        input: { projectPath: fixture.project.path, task: 'Задача', testCommand: 'true', mode: 'task', workspace: 'worktree' },
+      },
+    ],
+    requestId: crypto.randomUUID(),
+  });
+  assert.equal(started.status, 200);
+  const startedReply = await readCore<{ runId: string }>(started);
+  assert.equal(startedReply.ok, true);
+  const failedId = startedReply.ok ? startedReply.result.runId : '';
   const failed = await fixture.host.readRun(failedId);
   assert.equal(failed?.stop?.reason, 'start_failed');
   assert.deepEqual(fixture.host.intents(), [

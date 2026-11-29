@@ -83,6 +83,22 @@ export async function listen(t: TestContext, handler: http.RequestListener): Pro
   return server.origin;
 }
 
+export function dropFirstCoreResponse(handler: http.RequestListener, method: string): http.RequestListener {
+  let dropped = false;
+  return (req, res) => {
+    if (dropped || req.method !== 'POST' || (req.url ?? '').split('?', 1)[0] !== `/api/core/${method}`) {
+      handler(req, res);
+      return;
+    }
+    dropped = true;
+    res.end = (() => {
+      res.destroy();
+      return res;
+    }) as typeof res.end;
+    handler(req, res);
+  };
+}
+
 export class Browser {
   private cookie = '';
 

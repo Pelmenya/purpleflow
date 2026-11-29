@@ -9,16 +9,20 @@ import type { StartRunInput } from './model/protocol.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { CoreOptions } from './runtime.js';
 import { loadServerConfig, SERVER_DEFAULTS } from './server/config.js';
+import { openCallLedger } from './server/call-ledger.js';
 import { createServerApp } from './server/main.js';
 import {
   Browser,
   configFor,
   coreValue,
+  dropFirstCoreResponse,
   fakeClaude,
   listen,
   makeRepo,
   postCore,
+  postCoreRaw,
   PUBLIC_ORIGIN,
+  readCore,
   serverTestsSkip,
   startTestHost,
   untilGate,
@@ -48,8 +52,6 @@ function postTask(browser: Browser, origin: string, submissionId: string, task =
 test('старт: задача из браузера продолжается после закрытия клиента', { skip: serverTestsSkip, timeout: 60_000 }, async (t) => {
   const plannerStarted = deferred();
   const plannerGate = deferred();
-  const redirectStarted = deferred();
-  const redirectGate = deferred();
   const fake = fakeClaude({ implement: () => {}, review: () => ({ blocking: [], notes: [] }) });
   const fixture = await startTestHost({
     runners: {
@@ -63,18 +65,9 @@ test('старт: задача из браузера продолжается п
     },
   });
   t.after(() => fixture.close());
+  const starts = watchStarts(fixture.core);
   const config = configFor(t, fixture.dataDir, fixture.project, structuredClone(SERVER_DEFAULTS));
-  const origin = await listen(
-    t,
-    createServerApp(config, fixture.host, {
-      testHooks: {
-        beforeStartRedirect: async () => {
-          redirectStarted.open();
-          await redirectGate.promise;
-        },
-      },
-    }),
-  );
+  const origin = await listen(t, dropFirstCoreResponse(createServerApp(config, fixture.host), 'dispatch'));
   const clientA = new Browser();
   const clientB = new Browser();
 
@@ -90,36 +83,67 @@ test('старт: задача из браузера продолжается п
     const overview = await clientA.request(origin, '/');
     assert.equal(overview.status, 200);
     assert.match(await overview.text(), /id="root"/);
-    const form = await clientA.request(origin, '/legacy/projects/p1');
-    assert.equal(form.status, 200);
-    const submissionId = submissionIdOf(await form.text());
-    const controller = new AbortController();
-    const posting = postTask(clientA, origin, submissionId, undefined, controller.signal);
-    const early = await Promise.race([
-      posting.then((response) => ({ kind: 'response' as const, response })),
-      redirectStarted.promise.then(() => ({ kind: 'redirect' as const })),
-    ]);
-    if (early.kind === 'response') {
-      assert.equal(early.response.status, 303);
-    } else {
-      controller.abort();
-      await assert.rejects(posting);
+    const input: StartRunInput = {
+      projectPath: fixture.project.path,
+      task: 'Добавь mul',
+      testCommand: 'node --test',
+      setupCommand: 'true',
+      lintCommand: 'true',
+      mode: 'task',
+      visual: false,
+      autopilot: true,
+      workspace: 'worktree',
+      baseBranch: 'main',
+    };
+    const requestId = crypto.randomUUID();
+    const body = { args: [{ type: 'run.start', input }], requestId };
+    const rejection = assert.rejects(postCoreRaw(clientA, origin, 'dispatch', body));
+    const ledger = openCallLedger(fixture.dataDir);
+    const deadline = Date.now() + 30_000;
+    let runId: string | undefined;
+    while (!runId) {
+      const saved = await ledger.read(requestId);
+      if (saved?.state === 'done') {
+        assert.equal(saved.status, 200);
+        assert.equal(saved.reply.ok, true);
+        if (saved.reply.ok) runId = (saved.reply.result as { runId: string }).runId;
+      }
+      if (!runId) {
+        assert.ok(Date.now() < deadline, 'Не дождались записи done запуска');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     }
+    await rejection;
     await plannerStarted.promise;
-    const runs = await fixture.core.listRuns();
-    assert.equal(runs.length, 1);
-    const runId = runs[0]!.id;
-    plannerGate.open();
-    redirectGate.open();
-    await untilGate(fixture.core, runId, 'gate1');
+    assert.deepEqual(starts, [input]);
+    assert.equal((await fixture.core.listRuns()).length, 1);
 
-    await clientB.login(origin);
+    assert.equal((await clientB.login(origin)).status, 303);
+    const repeated = await postCoreRaw(clientB, origin, 'dispatch', body);
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await readCore(repeated), { ok: true, result: { runId } });
+    assert.equal(starts.length, 1);
+    assert.equal((await fixture.core.listRuns()).length, 1);
+
+    plannerGate.open();
+    await untilGate(fixture.core, runId, 'gate1');
     const current = await coreValue<{ id: string; next: string } | null>(clientB, origin, 'getRun', [runId]);
     assert.equal(current?.id, runId);
     assert.equal(current?.next, 'gate1');
+
+    const conflict = await postCoreRaw(clientB, origin, 'dispatch', {
+      args: [{ type: 'run.start', input: { ...input, task: 'Другая задача' } }],
+      requestId,
+    });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await readCore(conflict), {
+      ok: false,
+      error: { code: 'request-conflict', message: 'Идентификатор запроса уже использован' },
+    });
+    assert.equal(starts.length, 1);
+    assert.equal((await fixture.core.listRuns()).length, 1);
   } finally {
     plannerGate.open();
-    redirectGate.open();
   }
 });
 
