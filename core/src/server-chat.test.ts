@@ -469,18 +469,38 @@ test('чат: рестарт службы во время ответа', chatTes
   t.after(() => service.stop());
   const firstClient = new Browser();
   assert.equal((await firstClient.login(service.origin)).status, 303);
-  const chatId = await createChat(firstClient, service.origin);
+  const createBody = {
+    args: [{ projectPath: stand.project.path, agent: 'claude', edits: false }],
+    requestId: crypto.randomUUID(),
+  };
+  const created = await postCoreRaw(firstClient, service.origin, 'createChat', createBody);
+  assert.equal(created.status, 200);
+  const createdReply = await readCore<ChatFile>(created);
+  assert.equal(createdReply.ok, true);
+  const chatId = createdReply.ok ? createdReply.result.id : '';
+  assert.ok(chatId);
+
   fs.writeFileSync(stand.delayFile, '30000');
-  assert.equal((await postMessage(firstClient, service.origin, chatId, crypto.randomUUID(), 'первый')).status, 303);
+  const firstBody = { args: [chatId, 'первый'], requestId: crypto.randomUUID() };
+  const firstResponse = await postCoreRaw(firstClient, service.origin, 'sendChat', firstBody);
+  assert.equal(firstResponse.status, 200);
+  assert.deepEqual(await readCore(firstResponse), { ok: true, result: undefined });
   const pids = await until(
     () => store.readPids(`chat:${chatId}`),
     (current) => current.length > 0,
   );
-  assert.equal((await postMessage(firstClient, service.origin, chatId, crypto.randomUUID(), 'ожидающий')).status, 303);
-  await until(
-    () => readApi(firstClient, service.origin, chatId),
-    (view) => view.chat.messages.some((message) => message.queued && message.text === 'ожидающий'),
+  const pendingBody = { args: [chatId, 'ожидающий'], requestId: crypto.randomUUID() };
+  const pendingResponse = await postCoreRaw(firstClient, service.origin, 'sendChat', pendingBody);
+  assert.equal(pendingResponse.status, 200);
+  const pendingReply = await readCore<void>(pendingResponse);
+  assert.deepEqual(pendingReply, { ok: true, result: undefined });
+  await callDone(stand.dataDir, pendingBody.requestId);
+  const queued = await until(
+    () => coreValue<ChatView | null>(firstClient, service.origin, 'getChat', [chatId]),
+    (view) => Boolean(view?.chat.messages.some((message) => message.queued && message.text === 'ожидающий')),
   );
+  assert.ok(queued);
+  const queuedIds = queued.chat.messages.map((message) => message.id);
 
   const exited = new Promise<void>((resolve) => service.proc.once('exit', () => resolve()));
   assert.ok(service.proc.kill('SIGKILL'));
@@ -498,6 +518,9 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.equal(store.pidsTime(`chat:${chatId}`), undefined);
   const withoutProject = new Browser();
   assert.equal((await withoutProject.login(service.origin)).status, 303);
+  const forbidden = await postCoreRaw(withoutProject, service.origin, 'sendChat', pendingBody);
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await readCore(forbidden), { ok: false, error: { code: 'forbidden', message: 'Нет доступа' } });
   assert.equal((await withoutProject.request(service.origin, `/legacy/chats/${chatId}`)).status, 404);
   assert.equal((await withoutProject.request(service.origin, `/api/chats/${chatId}`)).status, 404);
   await service.stop();
@@ -507,8 +530,13 @@ test('чат: рестарт службы во время ответа', chatTes
   service = await spawnChatService(stand);
   const client = new Browser();
   assert.equal((await client.login(service.origin, `/legacy/chats/${chatId}`)).status, 303);
-  const recovered = await readApi(client, service.origin, chatId);
+  const replayed = await postCoreRaw(client, service.origin, 'sendChat', pendingBody);
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(await readCore(replayed), pendingReply);
+  const recovered = await coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]);
+  assert.ok(recovered);
   assert.equal(recovered.busy, false);
+  assert.deepEqual(recovered.chat.messages.map((message) => message.id), queuedIds);
   assert.equal(
     recovered.chat.messages.some((message) => message.role === 'assistant' && message.stopped),
     true,
@@ -523,10 +551,19 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.doesNotMatch(html, /<fieldset disabled/);
   assert.match(html, /ожидает отправки/);
 
-  assert.equal((await postMessage(client, service.origin, chatId, crypto.randomUUID(), 'новый')).status, 303);
+  const newBody = { args: [chatId, 'новый'], requestId: crypto.randomUUID() };
+  const newResponse = await postCoreRaw(client, service.origin, 'sendChat', newBody);
+  assert.equal(newResponse.status, 200);
+  assert.deepEqual(await readCore(newResponse), { ok: true, result: undefined });
   const continued = await until(
-    () => readApi(client, service.origin, chatId),
-    (view) => !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped),
+    () => coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]),
+    (view) => Boolean(view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped)),
+  );
+  assert.ok(continued);
+  assert.deepEqual(continued.chat.messages.slice(0, queuedIds.length).map((message) => message.id), queuedIds);
+  assert.deepEqual(
+    continued.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
+    ['первый', 'ожидающий', 'новый'],
   );
   assert.equal(
     continued.chat.messages.some((message) => message.queued),
