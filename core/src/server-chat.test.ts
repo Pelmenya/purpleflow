@@ -178,7 +178,10 @@ test('чат: закрыть клиент до ответа и продолжи�
     assert.equal(repeatedCreate.status, 200);
     assert.deepEqual(await readCore(repeatedCreate), createdCall.reply);
     const chats = await coreValue<{ id: string }[]>(secondClient, fixture.origin, 'listChats');
-    assert.deepEqual(chats.map((item) => item.id), [chat.id]);
+    assert.deepEqual(
+      chats.map((item) => item.id),
+      [chat.id],
+    );
 
     const bytes = new Uint8Array([0, 255, 7, 10]);
     const sendBody = {
@@ -536,7 +539,10 @@ test('чат: рестарт службы во время ответа', chatTes
   const recovered = await coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]);
   assert.ok(recovered);
   assert.equal(recovered.busy, false);
-  assert.deepEqual(recovered.chat.messages.map((message) => message.id), queuedIds);
+  assert.deepEqual(
+    recovered.chat.messages.map((message) => message.id),
+    queuedIds,
+  );
   assert.equal(
     recovered.chat.messages.some((message) => message.role === 'assistant' && message.stopped),
     true,
@@ -557,10 +563,16 @@ test('чат: рестарт службы во время ответа', chatTes
   assert.deepEqual(await readCore(newResponse), { ok: true, result: undefined });
   const continued = await until(
     () => coreValue<ChatView | null>(client, service.origin, 'getChat', [chatId]),
-    (view) => Boolean(view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped)),
+    (view) =>
+      Boolean(
+        view && !view.busy && view.chat.messages.some((message) => message.role === 'assistant' && !message.pending && !message.stopped),
+      ),
   );
   assert.ok(continued);
-  assert.deepEqual(continued.chat.messages.slice(0, queuedIds.length).map((message) => message.id), queuedIds);
+  assert.deepEqual(
+    continued.chat.messages.slice(0, queuedIds.length).map((message) => message.id),
+    queuedIds,
+  );
   assert.deepEqual(
     continued.chat.messages.filter((message) => message.role === 'user').map((message) => message.text),
     ['первый', 'ожидающий', 'новый'],

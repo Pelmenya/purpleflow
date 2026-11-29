@@ -9,7 +9,18 @@ import { emptyUsage } from './agents/common.js';
 import { Orchestrator } from './orchestrator.js';
 import { attentionIntent, type AttentionIntent } from './server/attention.js';
 import { createServerApp } from './server/main.js';
-import { Browser, configFor, listen, makeRepo, fakeClaude, postCoreRaw, readCore, serverTestsSkip, startTestHost, waitingRunFixture } from './server-testkit.test.js';
+import {
+  Browser,
+  configFor,
+  listen,
+  makeRepo,
+  fakeClaude,
+  postCoreRaw,
+  readCore,
+  serverTestsSkip,
+  startTestHost,
+  waitingRunFixture,
+} from './server-testkit.test.js';
 import type { CoreSettings, RunFile } from './types.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'prompts');

@@ -34,12 +34,6 @@ function deferred(): { promise: Promise<void>; open: () => void } {
   return { promise, open };
 }
 
-function submissionIdOf(html: string): string {
-  const id = /name="submissionId" value="([0-9a-f-]+)"/.exec(html)?.[1];
-  assert.ok(id);
-  return id;
-}
-
 function postTask(browser: Browser, origin: string, submissionId: string, task = 'Добавь mul', signal?: AbortSignal) {
   return browser.request(origin, '/legacy/projects/p1/runs', {
     method: 'POST',
