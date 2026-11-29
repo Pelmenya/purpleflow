@@ -585,7 +585,7 @@ test('версия ожидания: после трёх сбоев снимка
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
-test('Ф8a файлы прогона', async () => {
+test('Ф7c файлы прогона', async () => {
   const box = makeSandbox();
   let service: WebService | undefined;
   let app: ElectronApplication | undefined;
