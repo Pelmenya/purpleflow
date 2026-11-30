@@ -2489,8 +2489,9 @@ test('Ф8a панели: менеджер', async ({ playwright }, testInfo) => 
     expect(await page.evaluate((key) => localStorage.getItem(key), layoutKey)).toBeNull();
     await page.getByTitle('Развернуть чат с менеджером', { exact: true }).click();
     await expect(manager).not.toHaveClass(/is-collapsed/);
+    await expect(manager).toHaveCSS('opacity', '1');
     await page.locator('.run-v3').evaluate((el) => (el.scrollTop = 0));
-    await page.screenshot({ path: testInfo.outputPath('11-run-manager.png') });
+    await page.screenshot({ path: testInfo.outputPath('11-run-manager.png'), animations: 'disabled' });
     const input = page.locator('.manager-compose textarea');
     await input.fill('Черновик с вложением');
     await page.locator('.manager-compose input[type=file]').setInputFiles({
@@ -2538,6 +2539,7 @@ test('Ф8a панели: менеджер', async ({ playwright }, testInfo) => 
     await page.reload();
     await page.getByTitle('Развернуть чат с менеджером', { exact: true }).click();
     await expect(page.locator('.manager-list .msg')).toHaveCount(12);
+    await expect(manager).toHaveCSS('opacity', '1');
     await input.fill('Черновик с вложением');
     await page.locator('.manager-compose input[type=file]').setInputFiles({
       name: 'screen.png',
@@ -2548,7 +2550,7 @@ test('Ф8a панели: менеджер', async ({ playwright }, testInfo) => 
       const manager = el.querySelector('.manager');
       if (manager) el.scrollTop += manager.getBoundingClientRect().top - 56;
     });
-    await page.screenshot({ path: testInfo.outputPath('16-run-manager-long.png') });
+    await page.screenshot({ path: testInfo.outputPath('16-run-manager-long.png'), animations: 'disabled' });
     await setWidth(page, 360, 420);
     expect((await manager.boundingBox())!.height).toBeLessThanOrEqual(420 * 0.6 + 1);
     const list = page.locator('.manager-list');
@@ -2626,6 +2628,7 @@ test('Ф8a панели: чат', async ({ playwright }, testInfo) => {
     const close = side.getByRole('button', { name: 'Скрыть панель', exact: true });
     await expect(close).toBeFocused();
     await expect(main).toHaveAttribute('inert', '');
+    await page.screenshot({ path: testInfo.outputPath('13-chat-panel.png') });
     for (let i = 0; i < 12; i++) {
       await page.keyboard.press('Tab');
       expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.chat-side:not(.is-collapsed)')))).toBe(true);
@@ -2634,7 +2637,6 @@ test('Ф8a панели: чат', async ({ playwright }, testInfo) => {
       await page.keyboard.press('Shift+Tab');
       expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.chat-side:not(.is-collapsed)')))).toBe(true);
     }
-    await page.screenshot({ path: testInfo.outputPath('13-chat-panel.png') });
     await page.keyboard.press('Escape');
     await expect(side).toBeHidden();
     await expect(main).not.toHaveAttribute('inert', '');

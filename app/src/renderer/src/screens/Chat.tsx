@@ -371,7 +371,7 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
     mountedSideChat.current = chat.id;
     lastSidePane.current = sidePane;
   }
-  const keepSide = Boolean(chat && (sidePane || mountedSideChat.current === chat.id));
+  const keepSide = Boolean(chat && (sidePane || (bridge.web && mountedSideChat.current === chat.id)));
   const mobileSideOpen = Boolean(narrowWeb && chat && sidePane);
   const toolOk = (a: AgentKind) => Boolean(state.tools?.[a]?.path && !state.tools[a].error);
 
@@ -738,8 +738,8 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
             </form>
           </div>
         </div>
-        {chat && (
-          <div className="chat-side-rail-host" hidden={Boolean(sidePane)}>
+        {chat && (bridge.web || !sidePane) && (
+          <div className="chat-side-rail-host" hidden={bridge.web && Boolean(sidePane)}>
             <ChatSideRail chat={chat} changed={changed} onOpen={setPane} />
           </div>
         )}
