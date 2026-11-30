@@ -1033,3 +1033,52 @@ test('Ф8a каркас: проекты и новая задача', async ({ pl
   }
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
+
+test('Ф8a каркас: статистика и неразрывная ошибка не расширяют страницу', async ({ playwright: _playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    const opened = await openWeb(box, service, `${service.origin}/projects/${encodeURIComponent(box.repo)}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    const stats = page.locator('.stats-cols');
+    await expect(stats).toBeVisible();
+    expect(await stats.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(1);
+    expect(await stats.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: testInfo.outputPath('03-project-stats.png') });
+
+    await page.goto(`${service.origin}/?project=${encodeURIComponent(box.repo)}`);
+    const task = page.getByLabel('Что сделать');
+    await expect(task).toBeVisible();
+    await task.fill('Добавить экспорт отчёта в CSV');
+    const token = 'x'.repeat(400);
+    await page.route('**/api/core/dispatch', (route) =>
+      route.fulfill({
+        status: 400,
+        body: stringify({ ok: false, error: { code: 'start-failed', message: `Не удалось запустить: ${token}` } }),
+      }),
+    );
+    await page.getByRole('button', { name: 'Запустить прогон' }).click();
+    const error = page.locator('.actionbar-error');
+    await expect(error).toContainText(token);
+    expect(await error.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expectNoHorizontalScroll(page);
+    await expect(task).toHaveValue('Добавить экспорт отчёта в CSV');
+    await page.screenshot({ path: testInfo.outputPath('18-new-task-unbroken-error.png') });
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});

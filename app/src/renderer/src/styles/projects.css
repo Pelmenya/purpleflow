@@ -1121,7 +1121,8 @@
 
 @media (max-width: 600px) {
   .os-web .project-grid,
-  .os-web .overview-grid {
+  .os-web .overview-grid,
+  .os-web .stats-cols {
     grid-template-columns: minmax(0, 1fr);
   }
   .os-web .topbar-path {
