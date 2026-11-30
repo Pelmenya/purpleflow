@@ -1780,6 +1780,7 @@ test('Ф8a вкладки: файлы и Git', async ({ playwright }, testInfo) 
     await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
     await expect(page.getByRole('treeitem', { name: 'mobile-file-00.txt', exact: true })).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('.tab-body > .run-files')).toHaveCSS('position', 'static');
+    await expect(page.locator('.run-main')).toHaveCSS('opacity', '1');
     expect((await page.locator('.chat-tree-row').first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
     const tree = page.locator('.chat-tree');
     expect(await tree.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
