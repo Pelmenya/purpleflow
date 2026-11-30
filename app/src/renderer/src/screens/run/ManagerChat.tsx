@@ -49,8 +49,8 @@ const MIN_W = 240;
 const MAX_W = 640;
 const RAIL_W = 56;
 
-/** Ширина чата и свёрнут ли он — запоминаются для всех прогонов. Колонку раскладки задаёт экран прогона через CSS-переменные. */
-export function useManagerLayout() {
+/** Ширина и свёрнутость на широком экране общие для прогонов; на телефоне свёрнутость живёт только в памяти. */
+export function useManagerLayout(narrowWeb: boolean) {
   const [state, setState] = useState<{ width: number; collapsed: boolean }>(() => {
     try {
       const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as { width?: number; collapsed?: boolean };
@@ -59,6 +59,8 @@ export function useManagerLayout() {
       return { width: DEFAULT_W, collapsed: false };
     }
   });
+  const [mobileCollapsed, setMobileCollapsed] = useState(true);
+  const collapsed = narrowWeb ? mobileCollapsed : state.collapsed;
   const save = (next: { width: number; collapsed: boolean }) => {
     setState(next);
     try {
@@ -68,6 +70,7 @@ export function useManagerLayout() {
     }
   };
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (narrowWeb) return;
     e.preventDefault();
     const x0 = e.clientX;
     const w0 = state.width;
@@ -87,13 +90,13 @@ export function useManagerLayout() {
     window.addEventListener('pointerup', up);
   };
   return {
-    collapsed: state.collapsed,
-    setCollapsed: (collapsed: boolean) => save({ ...state, collapsed }),
+    collapsed,
+    setCollapsed: (next: boolean) => (narrowWeb ? setMobileCollapsed(next) : save({ ...state, collapsed: next })),
     startResize,
-    resetWidth: () => save({ width: DEFAULT_W, collapsed: false }),
+    resetWidth: () => !narrowWeb && save({ width: DEFAULT_W, collapsed: false }),
     style: {
-      '--manager-w': `${state.collapsed ? RAIL_W : state.width}px`,
-      '--manager-h': state.collapsed ? `${RAIL_W}px` : '280px',
+      '--manager-w': `${collapsed ? RAIL_W : state.width}px`,
+      '--manager-h': collapsed ? `${RAIL_W}px` : '280px',
     } as CSSProperties,
   };
 }

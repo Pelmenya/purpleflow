@@ -1756,6 +1756,15 @@ body.is-side-resizing webview {
   display: flex;
   flex-direction: column;
 }
+.chat-side-host,
+.chat-side-rail-host {
+  display: contents;
+}
+.chat-side-host[hidden],
+.chat-side-rail-host[hidden],
+.chat-side[hidden] {
+  display: none;
+}
 
 /* ——— Вкладка «Запуск» ——— */
 .chat-run {
@@ -2477,4 +2486,113 @@ body.is-side-resizing webview {
   margin-right: auto;
   color: var(--text-2);
   font-size: var(--fs-13);
+}
+
+@media (max-width: 600px) {
+  .os-web .chat-head {
+    padding: 0 var(--page-x) var(--s-3);
+    gap: var(--s-3);
+  }
+  .os-web .chat-head-title {
+    flex-basis: 100%;
+  }
+  .os-web .chat-head-actions {
+    justify-content: flex-start;
+  }
+  .os-web .chat-body.has-side {
+    position: relative;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+  }
+  .os-web .chat-body.has-side .chat-feed,
+  .os-web .chat-body.has-side .chat-compose-wrap {
+    padding-left: var(--page-x);
+    padding-right: var(--page-x);
+  }
+  .os-web .chat-side.run-main.is-collapsed {
+    order: -1;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+    margin: var(--s-2) var(--page-x);
+    padding: 0 var(--s-3);
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s-2);
+    width: auto !important;
+  }
+  .os-web .chat-side.is-collapsed .chat-rail-tabs {
+    display: flex;
+    flex-direction: row;
+    gap: var(--s-2);
+  }
+  .os-web .chat-rail-session {
+    flex-direction: row;
+    padding: var(--s-2) 0;
+  }
+  .os-web .chat-side.run-main:not(.is-collapsed) {
+    position: absolute;
+    inset: var(--s-2) var(--s-2) var(--s-2);
+    z-index: 30;
+    min-width: 0;
+    max-width: none;
+    overflow: hidden;
+    width: auto !important;
+  }
+  .os-web .chat-side .side-resize {
+    display: none;
+  }
+  .os-web .chat-side .tab-groups {
+    flex-wrap: wrap;
+  }
+  .os-web .chat-side .tab-groups > .grow {
+    display: none;
+  }
+  .os-web .chat-side .tab-groups > .tabs {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .os-web .chat-side .tab-groups > .manager-collapse {
+    margin-left: auto;
+  }
+  .os-web .chat-rail-tab,
+  .os-web .chat-screen .chat-attach,
+  .os-web .chat-screen .chat-send,
+  .os-web .chat-side .manager-collapse {
+    position: relative;
+  }
+  .os-web .chat-rail-tab::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
+  .os-web .chat-screen .chat-attach::after {
+    content: '';
+    position: absolute;
+    inset: -5px -3px;
+  }
+  .os-web .chat-screen .chat-send::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+  }
+  .os-web .chat-side .manager-collapse::after {
+    content: '';
+    position: absolute;
+    inset: -7px;
+  }
+  .os-web .chat-feed,
+  .os-web .chat-msg,
+  .os-web .chat-compose,
+  .os-web .chat-compose-bar,
+  .os-web .chat-compose-end {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .os-web .chat-msg p,
+  .os-web .chat-md {
+    overflow-wrap: anywhere;
+  }
 }

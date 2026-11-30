@@ -12,7 +12,7 @@ import {
   type Page,
   type Route,
 } from '@playwright/test';
-import type { CoreEvent, PrDetails, RunFile } from '@purpleflow/core';
+import type { ChatFile, CoreEvent, ManagerMessage, PrDetails, RunFile } from '@purpleflow/core';
 import { parse, stringify } from 'devalue';
 import { makeSandbox, type Sandbox } from './harness';
 import { startWebService, type WebService } from './web-service';
@@ -1151,6 +1151,12 @@ async function expectNoHorizontalScroll(page: Page) {
   expect(wide).toEqual([]);
 }
 
+async function collapseManager(page: Page) {
+  const collapse = page.getByRole('button', { name: 'Свернуть чат', exact: true });
+  if (await collapse.count()) await collapse.click();
+  await expect(page.locator('.manager')).toHaveClass(/is-collapsed/);
+}
+
 async function waitForGate(box: Sandbox, runId: string) {
   await expect
     .poll(
@@ -1182,7 +1188,7 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     const approve = page.getByRole('button', { name: /^Принять план/ });
     await expect(approve).toBeEnabled({ timeout: 60_000 });
     await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.locator('.run-v3').evaluate((el) => (el.scrollTop = 0));
 
     const main = page.locator('.run-main');
@@ -1363,7 +1369,7 @@ test('Ф8a прогон: лимит и уточнение', async ({ playwright:
     expect(clarifyBox.width).toBeGreaterThanOrEqual((await page.locator('.clarify-actions').boundingBox())!.width - 2);
     expect(clarifyBox.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.locator('.run-v3').evaluate((el) => {
       const main = el.querySelector('.run-main');
       if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
@@ -1501,7 +1507,7 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(page.getByRole('button', { name: /^Принять план/ })).toBeEnabled({ timeout: 60_000 });
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
     await expect(page.locator('.details')).toHaveCount(0);
     await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
@@ -1632,7 +1638,7 @@ test('Ф8a вкладки: дифф', async ({ playwright }, testInfo) => {
     await setWidth(page, 360);
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.route('**/api/core/mergeCheck', (route) =>
       route.fulfill({
         status: 200,
@@ -1770,7 +1776,7 @@ test('Ф8a вкладки: файлы и Git', async ({ playwright }, testInfo) 
     await setWidth(page, 360);
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.getByRole('tab', { name: 'Файлы', exact: true }).click();
     await expect(page.getByRole('treeitem', { name: 'mobile-file-00.txt', exact: true })).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('.tab-body > .run-files')).toHaveCSS('position', 'static');
@@ -1873,7 +1879,7 @@ test('Ф8a вкладки: текущая длинная ветка Git оста
     await setWidth(page, 360);
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.getByRole('tab', { name: 'Git', exact: true }).click();
 
     const currentBranch = page.locator('.git-branches-toggle > .mono');
@@ -1945,7 +1951,7 @@ test('Ф8a вкладки: Pull Request', async ({ playwright }, testInfo) => {
     await setWidth(page, 360);
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await collapseManager(page);
     await page.route('**/api/core/getPrDetails', (route) =>
       route.fulfill(
         failed
@@ -2451,6 +2457,270 @@ test('Ф8a каркас: ревью коммита помещается на т�
     await page.screenshot({ path: testInfo.outputPath('18-review-commit-popup.png') });
   } finally {
     if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a панели: менеджер', async ({ playwright }, testInfo) => {
+  test.setTimeout(120_000);
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  const layoutKey = 'purpleflow.manager';
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors, playwright.chromium);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.getByRole('button', { name: /^Принять план/ })).toBeEnabled({ timeout: 60_000 });
+
+    const manager = page.locator('.manager');
+    await expect(manager).toHaveClass(/is-collapsed/);
+    expect(await page.evaluate((key) => localStorage.getItem(key), layoutKey)).toBeNull();
+    await page.getByTitle('Развернуть чат с менеджером', { exact: true }).click();
+    await expect(manager).not.toHaveClass(/is-collapsed/);
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = 0));
+    await page.screenshot({ path: testInfo.outputPath('11-run-manager.png') });
+    const input = page.locator('.manager-compose textarea');
+    await input.fill('Черновик с вложением');
+    await page.locator('.manager-compose input[type=file]').setInputFiles({
+      name: 'screen.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('png'),
+    });
+    await expect(page.locator('.manager-images img')).toHaveCount(1);
+    expect(await page.evaluate((key) => localStorage.getItem(key), layoutKey)).toBeNull();
+
+    await setWidth(page, 601);
+    await expect(manager).not.toHaveClass(/is-collapsed/);
+    await expect(input).toHaveValue('Черновик с вложением');
+    await expect(page.locator('.manager-images img')).toHaveCount(1);
+    await collapseManager(page);
+    expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).collapsed, layoutKey)).toBe(true);
+    await setWidth(page, 600);
+    await expect(manager).not.toHaveClass(/is-collapsed/);
+    await expect(input).toHaveValue('Черновик с вложением');
+    await collapseManager(page);
+    expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).collapsed, layoutKey)).toBe(true);
+    await page.reload();
+    await expect(manager).toHaveClass(/is-collapsed/);
+    await setWidth(page, 601);
+    await expect(manager).toHaveClass(/is-collapsed/);
+
+    const at = new Date().toISOString();
+    const messages: ManagerMessage[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `manager-${i}`,
+      at,
+      role: i % 2 ? 'manager' : 'user',
+      text:
+        i === 3
+          ? 'Не удалось получить ответ. Повторите вопрос после проверки соединения.'
+          : i === 11
+            ? 'Можно оставить заметку агенту перед следующим запуском.'
+            : `${i % 2 ? 'Всё идёт по плану' : 'Что сейчас мешает?'} — длинная строка ${'с подробностями '.repeat(8)}`,
+      ...(i === 3 ? { error: true } : {}),
+      ...(i === 11 ? { action: { kind: 'note' as const, text: 'Проверить мобильную раскладку' }, actionState: 'proposed' as const } : {}),
+    }));
+    await page.route('**/api/core/getManagerChat', (route) =>
+      route.fulfill({ status: 200, body: stringify({ ok: true, result: { messages, thinking: false } }) }),
+    );
+    await setWidth(page, 360);
+    await page.reload();
+    await page.getByTitle('Развернуть чат с менеджером', { exact: true }).click();
+    await expect(page.locator('.manager-list .msg')).toHaveCount(12);
+    await input.fill('Черновик с вложением');
+    await page.locator('.manager-compose input[type=file]').setInputFiles({
+      name: 'screen.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('png'),
+    });
+    await page.locator('.run-v3').evaluate((el) => {
+      const manager = el.querySelector('.manager');
+      if (manager) el.scrollTop += manager.getBoundingClientRect().top - 56;
+    });
+    await page.screenshot({ path: testInfo.outputPath('16-run-manager-long.png') });
+    await setWidth(page, 360, 420);
+    expect((await manager.boundingBox())!.height).toBeLessThanOrEqual(420 * 0.6 + 1);
+    const list = page.locator('.manager-list');
+    const scroll = await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return { overflow: el.scrollHeight > el.clientHeight, top: el.scrollTop };
+    });
+    expect(scroll.overflow).toBe(true);
+    expect(scroll.top).toBeGreaterThan(0);
+    await expect(page.getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+    const collapse = page.getByRole('button', { name: 'Свернуть чат', exact: true });
+    await collapse.scrollIntoViewIfNeeded();
+    await expect(collapse).toBeInViewport();
+    await input.scrollIntoViewIfNeeded();
+    await expect(input).toBeInViewport();
+    await expect(input).toHaveValue('Черновик с вложением');
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a панели: чат', async ({ playwright }, testInfo) => {
+  test.setTimeout(120_000);
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  const paneKey = 'purpleflow.chatPane';
+  try {
+    service = await startWebService(box);
+    const chatId = await createProjectChat(service, box.repo);
+    const chatFile = path.join(box.profile, 'data', 'chats', `${chatId}.json`);
+    const stored = JSON.parse(fs.readFileSync(chatFile, 'utf8')) as ChatFile;
+    stored.title = 'Расскажи, как устроен модуль математики';
+    stored.messages = [
+      { id: 'user-1', role: 'user', at: stored.createdAt, text: 'Расскажи, как устроен модуль математики' },
+      {
+        id: 'answer-1',
+        role: 'assistant',
+        at: stored.createdAt,
+        text: '| Механизм | Зачем |\n| --- | --- |\n| cgroups | ресурсы |\n\n```ts\nconst a: number = 1;\n```\n\nОченьДлинныйИдентификаторБезПробеловКоторыйДолженПереноситьсяВнутриЛенты',
+      },
+      { id: 'answer-error', role: 'assistant', at: stored.createdAt, text: '', error: 'Ответ оборвался. Повторите сообщение.' },
+    ];
+    fs.writeFileSync(chatFile, JSON.stringify(stored, null, 2));
+    const opened = await openWeb(box, service, `${service.origin}/chats/${chatId}`, errors, playwright.chromium);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await page.evaluate((key) => localStorage.setItem(key, 'session'), paneKey);
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    const rail = page.locator('.chat-side.is-collapsed');
+    const side = page.locator('.chat-side:not(.is-collapsed)');
+    const main = page.locator('.chat-main');
+    const input = page.locator('.chat-compose textarea');
+    await expect(rail).toBeVisible();
+    await expect(side).toHaveCount(0);
+    await expect(page.locator('.chat-list')).toContainText('ОченьДлинныйИдентификатор');
+    await input.fill('Черновик мобильного чата');
+    await page.screenshot({ path: testInfo.outputPath('12-chat.png') });
+    await expectNoHorizontalScroll(page);
+
+    const sessionRail = rail.getByRole('button', { name: 'Сессия', exact: true });
+    await sessionRail.click();
+    await expect(side).toBeVisible();
+    const close = side.getByRole('button', { name: 'Скрыть панель', exact: true });
+    await expect(close).toBeFocused();
+    await expect(main).toHaveAttribute('inert', '');
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.chat-side:not(.is-collapsed)')))).toBe(true);
+    }
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('Shift+Tab');
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.chat-side:not(.is-collapsed)')))).toBe(true);
+    }
+    await page.screenshot({ path: testInfo.outputPath('13-chat-panel.png') });
+    await page.keyboard.press('Escape');
+    await expect(side).toBeHidden();
+    await expect(main).not.toHaveAttribute('inert', '');
+    await expect(sessionRail).toBeFocused();
+    expect(await page.evaluate((key) => localStorage.getItem(key), paneKey)).toBe('session');
+
+    const browserRail = rail.getByRole('button', { name: 'Браузер', exact: true });
+    await browserRail.click();
+    await page.getByLabel('Адрес', { exact: true }).fill(`${service.origin}/login`);
+    await page.getByRole('button', { name: 'Открыть адрес', exact: true }).click();
+    const view = side.locator('webview');
+    await expect(view).toBeVisible();
+    await view.evaluate((el) => ((el as HTMLElement).dataset.f8aIdentity = 'один-экземпляр'));
+    await expect(view).toHaveAttribute('src', `${service.origin}/login`);
+    expect(await page.evaluate((key) => localStorage.getItem(key), paneKey)).toBe('session');
+
+    await side.getByRole('tab', { name: 'Запуск', exact: true }).click();
+    expect((await page.locator('.chat-run').boundingBox())!.height).toBeGreaterThan(100);
+    await side.getByRole('tab', { name: 'Сессия', exact: true }).click();
+    await side.getByRole('tab', { name: 'Браузер', exact: true }).click();
+    await expect(view).toHaveAttribute('data-f8a-identity', 'один-экземпляр');
+    await expect(view).toHaveAttribute('src', `${service.origin}/login`);
+
+    await setWidth(page, 601);
+    await expect(side.getByRole('tab', { name: 'Сессия', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(view).toHaveAttribute('data-f8a-identity', 'один-экземпляр');
+    await expect(input).toHaveValue('Черновик мобильного чата');
+    await close.click();
+    expect(await page.evaluate((key) => localStorage.getItem(key), paneKey)).toBe('');
+    await expect(side).toBeHidden();
+    await setWidth(page, 600);
+    await expect(side).toBeVisible();
+    await expect(view).toHaveAttribute('data-f8a-identity', 'один-экземпляр');
+    await expect(view).toHaveAttribute('src', `${service.origin}/login`);
+    expect(await page.evaluate((key) => localStorage.getItem(key), paneKey)).toBe('');
+    await setWidth(page, 601);
+    await expect(side).toBeHidden();
+    await setWidth(page, 600);
+    await expect(side).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(browserRail).toBeFocused();
+
+    await browserRail.click();
+    await page.keyboard.press('Control+b');
+    const menu = page.getByRole('dialog', { name: 'Меню' });
+    await expect(menu).toBeVisible();
+    await menu.getByRole('button', { name: /Создать/ }).click();
+    await expect(menu.getByRole('menuitem', { name: /Задача/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu.getByRole('menu')).toHaveCount(0);
+    await expect(side).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(side).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(side).toBeHidden();
+
+    await browserRail.click();
+    await page.keyboard.press('Control+b');
+    await menu.getByRole('button', { name: 'Что нового' }).click();
+    const dialog = page.getByRole('dialog', { name: /Что нового|Обновились/ });
+    await expect(dialog).toBeVisible();
+    await expect(side).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(side).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(side).toBeHidden();
+
+    await browserRail.click();
+    await close.focus();
+    await setWidth(page, 601);
+    await expect(side).toBeHidden();
+    await expect(rail).toBeVisible();
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.chat-side.is-collapsed')))).toBe(true);
+    await setWidth(page, 600);
+    await expect(side).toBeVisible();
+    await expect(view).toHaveAttribute('data-f8a-identity', 'один-экземпляр');
+    await expect(view).toHaveAttribute('src', `${service.origin}/login`);
+    await expect(input).toHaveValue('Черновик мобильного чата');
+    await expect(page.locator('.chat-list')).toContainText('Ответ оборвался');
+    expect(await page.evaluate((key) => localStorage.getItem(key), paneKey)).toBe('');
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
     if (service) await service.stop();
     box.cleanup();
   }

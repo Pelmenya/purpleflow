@@ -122,8 +122,8 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
 
   // До проверки «прогон загружен»: порядок хуков не должен зависеть от загрузки.
   const changed = useChangedFiles(run);
-  const managerLayout = useManagerLayout();
   const narrowWeb = useNarrowWeb();
+  const managerLayout = useManagerLayout(narrowWeb);
   /** Место в строке вкладок для инструментов вкладок «Код» и «Замечания»: «Обновить». */
   const [tabTools, setTabTools] = useState<HTMLDivElement | null>(null);
   // На приёмке: базовая ветка ушла вперёд или те же файлы правит другой прогон — видно до решения, а не при влитии.

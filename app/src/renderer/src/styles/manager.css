@@ -541,4 +541,34 @@ body.is-manager-resizing .manager-resize::after {
   .os-web .manager-list {
     overscroll-behavior: contain;
   }
+  .os-web .manager-head,
+  .os-web .manager-compose,
+  .os-web .manager-error {
+    flex: none;
+  }
+  .os-web .run-body .manager-attach,
+  .os-web .run-body .manager-send,
+  .os-web .run-body .manager-collapse {
+    position: relative;
+  }
+  .os-web .run-body .manager-attach::after {
+    content: '';
+    position: absolute;
+    inset: -5px -3px;
+  }
+  .os-web .run-body .manager-send::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+  }
+  .os-web .run-body .manager-collapse::after {
+    content: '';
+    position: absolute;
+    inset: -7px;
+  }
+  .os-web .manager-list > *,
+  .os-web .manager-compose > * {
+    min-width: 0;
+    max-width: 100%;
+  }
 }

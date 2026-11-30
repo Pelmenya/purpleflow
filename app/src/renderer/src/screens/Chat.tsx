@@ -35,6 +35,7 @@ import { ChatSide, ChatSideRail, useChatChanged, useSideWidth, type ChatPane } f
 import { DictationButton } from '../components/Dictation';
 import { insertDictation } from '../lib/wav';
 import { bridge, cleanErr } from '../lib/api';
+import { FOCUSABLE, useNarrowWeb } from '../lib/useNarrowWeb';
 
 const SUGGEST_PROJECT = ['Как устроен этот проект?', 'Где обрабатываются ошибки API?', 'Найди и поправь опечатки в README'];
 const SUGGEST_FREE = ['Объясни разницу между rebase и merge', 'Напиши регулярку для email', 'Набросай SQL-миграцию для таблицы заказов'];
@@ -86,7 +87,11 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
-  // Правая панель: код или браузер; запоминается для всех чатов.
+  const narrowWeb = useNarrowWeb();
+  const chatBody = useRef<HTMLDivElement>(null);
+  const paneTrigger = useRef<HTMLElement | null>(null);
+  const paneFocusAfter = useRef<'open' | 'close' | null>(null);
+  // На широком экране вкладка запоминается для всех чатов, на телефоне — только до перезагрузки.
   const [pane, setPaneState] = useState<ChatPane | null>(() => {
     try {
       const v = localStorage.getItem(PANE_KEY);
@@ -95,7 +100,19 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
       return null;
     }
   });
+  const [mobilePane, setMobilePane] = useState<ChatPane | null>(null);
+  const mountedSideChat = useRef<string | null>(null);
+  const lastSidePane = useRef<ChatPane>('session');
   const setPane = (p: ChatPane | null) => {
+    if (narrowWeb) {
+      if (p && !mobilePane) {
+        const active = document.activeElement;
+        paneTrigger.current = active instanceof HTMLElement && active.closest('.chat-side.is-collapsed') ? active : null;
+        paneFocusAfter.current = 'open';
+      } else if (!p && mobilePane) paneFocusAfter.current = 'close';
+      setMobilePane(p);
+      return;
+    }
     setPaneState(p);
     try {
       localStorage.setItem(PANE_KEY, p ?? '');
@@ -345,9 +362,83 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
     return paths;
   }, [projects, draft.projectPath]);
   // Без проекта вкладок «Код» и «Запуск» нет — остаётся браузер.
+  const selectedPane = narrowWeb ? mobilePane : pane;
   const sidePane: ChatPane | null =
-    (pane === 'files' || pane === 'code' || pane === 'git' || pane === 'run') && !chat?.projectPath ? 'browser' : pane;
+    (selectedPane === 'files' || selectedPane === 'code' || selectedPane === 'git' || selectedPane === 'run') && !chat?.projectPath
+      ? 'browser'
+      : selectedPane;
+  if (chat && sidePane) {
+    mountedSideChat.current = chat.id;
+    lastSidePane.current = sidePane;
+  }
+  const keepSide = Boolean(chat && (sidePane || mountedSideChat.current === chat.id));
+  const mobileSideOpen = Boolean(narrowWeb && chat && sidePane);
   const toolOk = (a: AgentKind) => Boolean(state.tools?.[a]?.path && !state.tools[a].error);
+
+  useLayoutEffect(() => {
+    const action = paneFocusAfter.current;
+    paneFocusAfter.current = null;
+    const body = chatBody.current;
+    if (!body) return;
+    const active = document.activeElement;
+    const activeHidden = active instanceof HTMLElement && active !== document.body && Boolean(active.closest('[hidden], [inert]'));
+    if (mobileSideOpen) {
+      if (action === 'open' || activeHidden)
+        body.querySelector<HTMLElement>('.chat-side:not(.is-collapsed) [aria-label="Скрыть панель"]')?.focus();
+      return;
+    }
+    if (action !== 'close' && !activeHidden) return;
+    const trigger = paneTrigger.current;
+    const triggerAvailable = trigger?.isConnected && !trigger.closest('[hidden], [inert]') && trigger.getClientRects().length > 0;
+    const fallback = body.querySelector<HTMLElement>('.chat-side.is-collapsed ' + FOCUSABLE);
+    (triggerAvailable ? trigger : fallback)?.focus();
+  }, [mobileSideOpen, narrowWeb, sidePane]);
+
+  useEffect(() => {
+    if (!mobileSideOpen) return;
+    const hasTopLayer = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], [role="listbox"], .dd-pop, .qs-scrim, aside.side')].some(
+        (el) => el.getClientRects().length > 0 && !el.closest('[hidden], [inert]'),
+      );
+    let escapeHadLayer = false;
+    const capture = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') escapeHadLayer = hasTopLayer();
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const side = chatBody.current?.querySelector<HTMLElement>('.chat-side:not(.is-collapsed)');
+      if (!side) return;
+      if (e.key === 'Escape') {
+        if (escapeHadLayer || hasTopLayer()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        paneFocusAfter.current = 'close';
+        setMobilePane(null);
+        return;
+      }
+      if (e.key !== 'Tab' || hasTopLayer()) return;
+      const items = [...side.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.getClientRects().length > 0 && !el.closest('[hidden], [inert]'),
+      );
+      const first = items[0];
+      const last = items.at(-1);
+      if (!first || !last) return;
+      const inside = side.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', capture, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', capture, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [mobileSideOpen]);
 
   return (
     <div className="screen chat-screen">
@@ -420,8 +511,8 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
         </div>
       </header>
 
-      <div className={`chat-body ${chat ? 'has-side' : ''}`}>
-        <div className="chat-main">
+      <div className={`chat-body ${chat ? 'has-side' : ''}`} ref={chatBody}>
+        <div className="chat-main" inert={mobileSideOpen}>
           <div className="chat-list" ref={list} onScroll={onScroll}>
             <div className="chat-feed">
               {loading && (
@@ -647,21 +738,27 @@ export function ChatScreen({ chatId, initialProject, initialText }: { chatId?: s
             </form>
           </div>
         </div>
-        {chat && !sidePane && <ChatSideRail chat={chat} changed={changed} onOpen={setPane} />}
-        {chat && sidePane && (
-          <ChatSide
-            chat={chat}
-            busy={busy}
-            pane={sidePane}
-            model={shownModel}
-            onPick={onPick}
-            onMention={mentionPath}
-            onPane={setPane}
-            changed={changed}
-            width={side.width}
-            onResize={side.startResize}
-            onResetWidth={side.reset}
-          />
+        {chat && (
+          <div className="chat-side-rail-host" hidden={Boolean(sidePane)}>
+            <ChatSideRail chat={chat} changed={changed} onOpen={setPane} />
+          </div>
+        )}
+        {chat && keepSide && (
+          <div className="chat-side-host" key={chat.id} hidden={!sidePane}>
+            <ChatSide
+              chat={chat}
+              busy={busy}
+              pane={sidePane ?? lastSidePane.current}
+              model={shownModel}
+              onPick={onPick}
+              onMention={mentionPath}
+              onPane={setPane}
+              changed={changed}
+              width={side.width}
+              onResize={side.startResize}
+              onResetWidth={side.reset}
+            />
+          </div>
         )}
       </div>
     </div>
