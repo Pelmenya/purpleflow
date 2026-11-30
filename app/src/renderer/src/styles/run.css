@@ -1425,6 +1425,10 @@ body.is-col-resizing .monaco-editor {
     order: -1;
     flex-basis: 100%;
   }
+  .os-web .gatebar .gate-actions .btn-primary {
+    order: 1;
+    flex-basis: 100%;
+  }
   .os-web .gate-comment.textarea {
     min-height: calc(5lh + 2 * var(--s-3));
   }

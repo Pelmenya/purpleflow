@@ -974,11 +974,11 @@ test('Ф8a прогон: главное действие лимита на 600 p
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const retry = page.getByRole('button', { name: /^Уточнить и ещё попытка/ });
     await expect(retry).toBeVisible({ timeout: 60_000 });
+    await expect.poll(async () => (await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     const actions = page.locator('.gate-actions');
     const actionsBox = (await actions.boundingBox())!;
     const retryBox = (await retry.boundingBox())!;
     expect(retryBox.width).toBeGreaterThanOrEqual(actionsBox.width - 2);
-    expect(retryBox.height).toBeGreaterThanOrEqual(44);
     for (const button of await actions.locator('.btn:not(.btn-primary)').all()) {
       const buttonBox = (await button.boundingBox())!;
       expect(retryBox.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height - 1);
