@@ -722,10 +722,13 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     const approve = page.getByRole('button', { name: /^Принять план/ });
     await expect(approve).toBeEnabled({ timeout: 60_000 });
     await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = 0));
 
     const main = page.locator('.run-main');
     const gate = page.locator('.run-main > .gatebar');
     await expect(main).toHaveClass(/is-gate-pinned/);
+    await expect(main).toHaveCSS('opacity', '1');
     await expect(page.locator('.tab-body')).toHaveAttribute('data-run-tab', 'timeline');
     await expect(gate).toHaveCSS('position', 'sticky');
     await expect(gate.locator('.gate-text')).toHaveCount(0);
@@ -745,6 +748,14 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     expect(hit).toEqual({ width: 44, height: 30, opacity: '1' });
     await expectNoHorizontalScroll(page);
     await page.screenshot({ path: shot('04-run-plan') });
+    await page.locator('.run-v3').evaluate((el) => {
+      const main = el.querySelector('.run-main');
+      if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
+    });
+    await page.screenshot({ path: shot('05-run-plan-details') });
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: shot('04-run-plan-end') });
+    await page.screenshot({ path: shot('05-run-plan-details-end') });
 
     // 06 → 06b: редактор замечания, затем счётчик и защита принятия.
     await add.click();
@@ -757,6 +768,8 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     await expect(gate.locator('.gate-text')).toContainText('Замечаний к плану: 1');
     await expect(gate.locator('.gate-text strong')).toBeHidden();
     await page.screenshot({ path: shot('06b-run-plan-noted') });
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: shot('06b-run-plan-noted-end') });
     await page.locator('.cm-note').getByTitle('Удалить', { exact: true }).click();
     await expect(approve).toBeEnabled();
 
@@ -767,6 +780,8 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     await expect(approve).toBeDisabled();
     expect((await comment.boundingBox())!.height).toBe(84);
     await page.screenshot({ path: shot('17c-run-plan-comment-open') });
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: shot('17c-run-plan-comment-open-end') });
     await setWidth(page, 601);
     await expect(comment).toHaveValue('Раздели план на две части: сначала умножение, потом дроби');
     await expect(approve).toBeEnabled();
@@ -775,9 +790,13 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     await expect(approve).toBeDisabled();
     await setWidth(page, 360, 420);
     await comment.focus();
+    await gate.scrollIntoViewIfNeeded();
     await expect(comment).toBeInViewport();
     await expect(approve).toBeInViewport();
     await expect(page.getByRole('button', { name: /^Вернуть/ })).toBeInViewport();
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop += 140));
+    await expect(comment).toBeInViewport();
+    await expect(approve).toBeInViewport();
     await page.screenshot({ path: shot('17c-run-plan-comment-open-keyboard') });
     await comment.fill('');
     await expect(approve).toBeEnabled();
@@ -793,6 +812,40 @@ test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo
     await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
     await expect(gate).toBeInViewport();
     await expectNoHorizontalScroll(page);
+
+    // 17b: длинный документ прокручивается внешним скроллом, а решение остаётся доступно в начале и в конце.
+    const current = readRun(box, runId);
+    const docsDir = path.join(current.worktreePath, 'openspec', 'changes', current.changeId);
+    fs.writeFileSync(
+      path.join(docsDir, 'proposal.md'),
+      `# Умножение и дроби\n\n## Why\nСейчас модуль умеет только складывать целые числа. Отчётам нужны умножение и дроби.\n\n${Array.from(
+        { length: 5 },
+        (_, i) => `## Раздел ${i + 1}\n\nНужно разобрать числа, граничные случаи и единое поведение для целых и дробных значений.`,
+      ).join('\n\n')}\n`,
+    );
+    fs.writeFileSync(
+      path.join(docsDir, 'tasks.md'),
+      Array.from(
+        { length: 5 },
+        (_, i) =>
+          `## ${i + 1}. ${i === 4 ? 'Документация' : 'Реализация'}\n- [ ] ${i + 1}.1 Описать поведение и граничные случаи\n- [ ] ${i + 1}.2 Изменить функции в src/math.js\n- [ ] ${i + 1}.3 Добавить проверки`,
+      ).join('\n'),
+    );
+    await page.reload();
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение и дроби', exact: true })).toBeVisible();
+    await expect(main).toHaveClass(/is-gate-pinned/);
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = 0));
+    expect(await page.locator('.run-v3').evaluate((el) => el.scrollHeight > el.clientHeight * 3)).toBe(true);
+    await page.locator('.run-v3').evaluate((el) => {
+      const main = el.querySelector('.run-main');
+      if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
+    });
+    await page.screenshot({ path: shot('17b-run-plan-long-pinned') });
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect(page.locator('.plan').getByText('5.3 Добавить проверки', { exact: true })).toBeInViewport();
+    await expect(approve).toBeInViewport();
+    await page.screenshot({ path: shot('17b-run-plan-long-pinned-end') });
   } finally {
     if (app) await app.close();
     if (service) await service.stop();
@@ -843,13 +896,21 @@ test('Ф8a прогон: лимит и уточнение', async ({ playwright:
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const clarifyButton = page.getByRole('button', { name: 'Ответить и продолжить' });
     await expect(clarifyButton).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('.run-main')).toHaveCSS('opacity', '1');
     const hintBox = (await page.locator('.clarify-actions .muted').boundingBox())!;
     const clarifyBox = (await clarifyButton.boundingBox())!;
     expect(clarifyBox.y).toBeGreaterThanOrEqual(hintBox.y + hintBox.height - 1);
     expect(clarifyBox.width).toBeGreaterThanOrEqual((await page.locator('.clarify-actions').boundingBox())!.width - 2);
     expect(clarifyBox.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await page.locator('.run-v3').evaluate((el) => {
+      const main = el.querySelector('.run-main');
+      if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
+    });
     await page.screenshot({ path: testInfo.outputPath('08-run-clarify.png') });
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: testInfo.outputPath('08-run-clarify-end.png') });
 
     await page.goto(`${service.origin}/runs/${limitId}`);
     const comment = page.locator('.gate-comment');
@@ -868,6 +929,11 @@ test('Ф8a прогон: лимит и уточнение', async ({ playwright:
     await expect(page.locator('.gate-text')).toContainText('Ревьюер вернул те же замечания');
     await expect(page.locator('.gate-text strong')).toBeVisible();
     await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    await page.locator('.run-v3').evaluate((el) => {
+      const main = el.querySelector('.run-main');
+      if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
+    });
+    await page.screenshot({ path: testInfo.outputPath('09-run-limit.png') });
     await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
     await page.screenshot({ path: testInfo.outputPath('09-run-limit-end.png') });
     await expectNoHorizontalScroll(page);
@@ -896,7 +962,11 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
       ...run,
       visual: true,
       pr: { url: 'https://example.test/pull/1', number: 1, base: 'main', createdAt: new Date().toISOString() },
-      attempts: [...run.attempts, { ...planAttempt, stage: 'visual', attempt: 1, output: 'Визуальная проверка завершена' }],
+      attempts: [
+        ...run.attempts,
+        { ...planAttempt, stage: 'implement', attempt: 1, output: 'Реализация завершена' },
+        { ...planAttempt, stage: 'visual', attempt: 1, output: 'Визуальная проверка завершена' },
+      ],
       visuals: [{ at: new Date().toISOString(), url: 'http://example.test', blocking: [], notes: [], shots: [] }],
     });
     const review = readRun(box, reviewId);
@@ -924,6 +994,7 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
     await emulateTouch(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(page.getByRole('button', { name: /^Принять план/ })).toBeEnabled({ timeout: 60_000 });
+    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
     await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
     await expect(page.locator('.details')).toHaveCount(0);
     await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
@@ -936,6 +1007,10 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
     const outer = page.locator('.run-v3');
     expect(await outer.evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
     expect(await outer.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await outer.evaluate((el) => {
+      const main = el.querySelector('.run-main');
+      if (main) el.scrollTop += main.getBoundingClientRect().top - 56;
+    });
     await page.screenshot({ path: testInfo.outputPath('07-run-timeline.png') });
     await outer.evaluate((el) => (el.scrollTop = el.scrollHeight));
     await page.screenshot({ path: testInfo.outputPath('07-run-timeline-end.png') });
@@ -948,7 +1023,7 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
       ['Git', '.tab-body > .run-files'],
       ['Pull Request', '.tab-body > .pane:not(.is-hidden)'],
     ] as const) {
-      await page.getByRole('tab', { name: tab, exact: true }).click();
+      await page.getByRole('tab', { name: tab === 'Код' ? /^Код/ : tab, exact: tab !== 'Код' }).click();
       await expect(page.locator('.tab-body')).toHaveAttribute(
         'data-run-tab',
         tab === 'Pull Request'
@@ -970,10 +1045,30 @@ test('Ф8a прогон: общая раскладка', async ({ playwright: _p
 
     // Соседняя карточка «План» не скрывает заголовок решения; итог агента и визуальная проверка имеют высоту.
     await page.getByRole('tab', { name: 'Таймлайн', exact: true }).click();
+    await setWidth(page, 1280, 900);
+    if (await page.locator('.details').count()) {
+      await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
+      await expect(page.locator('.details')).toHaveCount(0);
+    }
     await page.getByTitle('Открыть детали «План»', { exact: true }).click();
+    await expect(page.locator('.details .drawer-title strong')).toHaveText('План');
+    await setWidth(page, 360);
+    await expect(page.locator('.details .drawer-title strong')).toHaveText('План');
     await expect(page.locator('.run-main > .gatebar .gate-text strong')).toBeVisible();
+    expect((await page.locator('.details .plan').boundingBox())!.height).toBeGreaterThan(100);
+    await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
+    await expect(page.locator('.details')).toHaveCount(0);
+    await expect(page.getByTitle('Открыть детали «План»', { exact: true })).toBeFocused();
+    await setWidth(page, 1280, 900);
+    await page.getByTitle('Открыть детали «Реализация»', { exact: true }).click();
+    await setWidth(page, 360);
+    await expect(page.locator('.details .agent-out')).toBeVisible();
     expect((await page.locator('.details .agent-out').boundingBox())!.height).toBeGreaterThan(100);
+    await setWidth(page, 1280, 900);
+    await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
+    await expect(page.locator('.details')).toHaveCount(0);
     await page.getByTitle('Открыть детали «Визуальная проверка»', { exact: true }).click();
+    await setWidth(page, 360);
     await expect(page.locator('.details .agent-result')).toBeVisible();
     expect((await page.locator('.details .agent-result').boundingBox())!.height).toBeGreaterThan(100);
     await setWidth(page, 1280, 900);

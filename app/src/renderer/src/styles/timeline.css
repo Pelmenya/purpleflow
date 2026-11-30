@@ -1160,3 +1160,69 @@
   color: var(--wait);
   white-space: nowrap;
 }
+
+@media (max-width: 600px) {
+  .os-web .run-body .split {
+    grid-template-rows: auto;
+  }
+  .os-web .split.is-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .os-web .split.is-open .split-left {
+    display: none;
+  }
+  .os-web .details {
+    margin: 0 var(--s-2) var(--s-2);
+  }
+  .os-web .details .drawer-head {
+    flex-wrap: wrap;
+    gap: var(--s-3) var(--s-4);
+    padding: var(--s-3) var(--s-4);
+  }
+  .os-web .details .drawer-title {
+    flex: 1 1 130px;
+  }
+  .os-web .drawer-head .tabs.attempts {
+    order: 5;
+    flex: 0 0 auto;
+    margin: 0;
+  }
+  .os-web .details .drawer-body:has(> .agent-out, > .pane-log) {
+    flex: 0 0 auto;
+    height: calc(100dvh - 160px);
+  }
+  .os-web .timeline-panel {
+    padding-left: var(--s-4);
+    padding-right: var(--s-4);
+  }
+  .os-web .gantt.is-large .gantt-row.is-click {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-2);
+    margin: 0;
+    width: 100%;
+  }
+  .os-web .gantt.is-large .gantt-track {
+    grid-area: 2 / 1 / auto / -1;
+    height: 8px;
+    border-radius: 4px;
+  }
+  .os-web .gantt.is-large .gantt-bar,
+  .os-web .gantt.is-large .gantt-ghost {
+    border-radius: 4px;
+  }
+  .os-web .gantt.is-large .gantt-bar b,
+  .os-web .gantt.is-large .gantt-go span,
+  .os-web .gantt.is-large .gantt-grid,
+  .os-web .gantt.is-large .gantt-gaps {
+    display: none;
+  }
+  .os-web .gantt.is-large .gantt-axis,
+  .os-web .gantt-legend {
+    margin-left: 10px;
+    margin-right: var(--s-3);
+  }
+  .os-web .gantt.is-large .gantt-name > span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

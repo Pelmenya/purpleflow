@@ -11,7 +11,7 @@ import {
   ScrollText,
   TriangleAlert,
 } from 'lucide-react';
-import type { CoreCommand } from '@purpleflow/core';
+import type { CoreCommand, StageId } from '@purpleflow/core';
 import { GitView } from '../components/GitView';
 import { ChatFiles } from './ChatFiles';
 import { useEffect, useRef, useState } from 'react';
@@ -21,8 +21,9 @@ import { PrPane } from '../components/PrPane';
 import { LiveLog } from '../components/Terminal';
 import { Timeline } from '../components/Timeline';
 import { bridge, cleanErr } from '../lib/api';
-import { acceptTarget, limitRow } from '../lib/stages';
+import { acceptTarget, limitRow, runStages } from '../lib/stages';
 import { useStore } from '../lib/store';
+import { useNarrowWeb } from '../lib/useNarrowWeb';
 import { CodePane, useChangedFiles } from './run/CodePane';
 import { ClarifyGateBar, GateBar } from './run/GateBar';
 import { ManagerChat, useManagerLayout } from './run/ManagerChat';
@@ -50,6 +51,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const gateKey = useRef('');
+  const stageToFocus = useRef<StageId | null>(null);
   const explicitTab = useRef(false);
   const preview = usePreview(runId);
   const agentScreen = useAgentScreen(runId);
@@ -72,6 +74,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
     void loadRun(runId);
     setView(tab ?? 'timeline');
     d.reset();
+    stageToFocus.current = null;
     setError(null);
     gateKey.current = tab && run ? `${run.next}:${run.status}` : '';
     explicitTab.current = Boolean(tab && !run);
@@ -101,13 +104,26 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
   }, [run]);
 
   const openStage: typeof d.open = (s) => {
+    stageToFocus.current = s;
     if (s !== 'gate2') setView('timeline');
     d.open(s);
   };
 
+  useEffect(() => {
+    const stage = stageToFocus.current;
+    if (!run || !stage || d.drawer || d.closing) return;
+    stageToFocus.current = null;
+    const title = runStages(run).find((item) => item.id === stage)?.title;
+    const trigger = Array.from(document.querySelectorAll<HTMLButtonElement>('.gantt-row')).find(
+      (item) => item.title === `Открыть детали «${title}»`,
+    );
+    if (trigger?.getClientRects().length) trigger.focus();
+  }, [d.drawer, d.closing, run]);
+
   // До проверки «прогон загружен»: порядок хуков не должен зависеть от загрузки.
   const changed = useChangedFiles(run);
   const managerLayout = useManagerLayout();
+  const narrowWeb = useNarrowWeb();
   /** Место в строке вкладок для инструментов вкладок «Код» и «Замечания»: «Обновить». */
   const [tabTools, setTabTools] = useState<HTMLDivElement | null>(null);
   // На приёмке: базовая ветка ушла вперёд или те же файлы правит другой прогон — видно до решения, а не при влитии.
@@ -175,6 +191,8 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
       ? gateRun.next
       : null;
   const showPlan = d.drawer === 'plan' || d.drawer === 'gate1';
+  const gatePinned = narrowWeb && view === 'timeline' && showPlan && !d.closing && gateRun.status === 'waiting' && gate === 'gate1';
+  const sameStageOpen = Boolean(d.drawer && !d.closing && d.drawer === gate);
   const lastReview = gateRun.reviews.at(-1);
   const lastVisual = gateRun.visuals?.at(-1);
   const unstableChecks = (gateRun.tests.at(-1)?.checks ?? []).filter((x) => x.unstable);
@@ -219,6 +237,8 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
           busy={busy}
           error={error}
           decisionsDisabled={decisionsDisabled}
+          narrowWeb={narrowWeb}
+          sameStageOpen={sameStageOpen}
           onApprove={() => act('approve', () => dispatch({ type: 'gate.approve', runId, comment }))}
           onReject={() => act('reject', () => dispatch({ type: 'gate.reject', runId, comment, lineComments }))}
           onCancel={() => act('cancel', () => dispatch({ type: 'gate.cancel', runId }))}
@@ -258,7 +278,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
       <div className="run-body" style={managerLayout.style}>
         <ManagerChat run={run} runId={runId} layout={managerLayout} />
 
-        <section className="run-main">
+        <section className={`run-main ${gatePinned ? 'is-gate-pinned' : ''}`}>
           <div className="tab-groups">
             <PillTabs<View>
               className="tabs"
@@ -331,7 +351,7 @@ export function RunScreen({ runId, tab }: { runId: string; tab?: 'log' }) {
           <LongRunBanner run={run} limitMin={state.settings?.agentTimeoutMin ?? 30} />
           <Warnings run={run} />
 
-          <div className="tab-body">
+          <div className="tab-body" data-run-tab={view}>
             <div className={`pane ${view === 'log' ? '' : 'is-hidden'}`}>
               <LiveLog runId={runId} />
             </div>

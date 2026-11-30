@@ -13,6 +13,8 @@ export function GateBar(props: {
   busy: string | null;
   error: string | null;
   decisionsDisabled: boolean;
+  narrowWeb: boolean;
+  sameStageOpen: boolean;
   onApprove: () => void;
   onReject: () => void;
   onCancel: () => void;
@@ -69,30 +71,34 @@ export function GateBar(props: {
   const stuck = gate === 'limit' && props.stuck?.length ? props.stuck : null;
   const title = gate === 'gate1' ? 'Утверждение плана' : gate === 'gate2' ? 'Приёмка' : stuck ? 'Ходят по кругу' : 'Попытки исчерпаны';
   const needsComment = gate !== 'limit';
+  const text =
+    gate === 'gate1'
+      ? props.diffShown
+        ? lineCount
+          ? `Замечаний к плану: ${lineCount}. Они уйдут планировщику при возврате.`
+          : props.narrowWeb
+            ? ''
+            : 'Проверьте proposal и tasks. Наведите на пункт и нажмите значок, чтобы оставить замечание.'
+        : 'Откройте план и проверьте proposal и tasks.'
+      : gate === 'gate2'
+        ? props.diffShown
+          ? `Замечаний на строках: ${lineCount}. Они уйдут исполнителю при возврате.`
+          : 'Посмотрите дифф и замечания ревьюера.'
+        : stuck
+          ? 'Ревьюер вернул те же замечания после попытки их исправить. Разберите спор: уточнение увидят и исполнитель, и ревьюер.'
+          : 'Можно дать исполнителю ещё одну попытку с вашим комментарием.';
+  const showTitle = !props.narrowWeb || !props.sameStageOpen;
   return (
     <div className="gatebar is-gate">
       <div className="gate-sign" aria-hidden>
         {gate === 'gate2' ? <ClipboardCheck size={17} /> : <UserRoundCheck size={17} />}
       </div>
-      <div className="gate-text">
-        <strong>{title}</strong>
-        <span>
-          {gate === 'gate1' &&
-            (props.diffShown
-              ? lineCount
-                ? `Замечаний к плану: ${lineCount}. Они уйдут планировщику при возврате.`
-                : 'Проверьте proposal и tasks. Наведите на пункт и нажмите значок, чтобы оставить замечание.'
-              : 'Откройте план и проверьте proposal и tasks.')}
-          {gate === 'gate2' &&
-            (props.diffShown
-              ? `Замечаний на строках: ${lineCount}. Они уйдут исполнителю при возврате.`
-              : 'Посмотрите дифф и замечания ревьюера.')}
-          {gate === 'limit' &&
-            (stuck
-              ? 'Ревьюер вернул те же замечания после попытки их исправить. Разберите спор: уточнение увидят и исполнитель, и ревьюер.'
-              : 'Можно дать исполнителю ещё одну попытку с вашим комментарием.')}
-        </span>
-      </div>
+      {(showTitle || text) && (
+        <div className="gate-text">
+          {showTitle && <strong>{title}</strong>}
+          {text && <span>{text}</span>}
+        </div>
+      )}
       {stuck && (
         <ul className="gate-stuck" aria-label="Замечания, которые не сдвинулись">
           {stuck.map((i, n) => (
@@ -224,7 +230,7 @@ export function GateBar(props: {
               tone="approve"
               icon={<CircleCheck size={15} />}
               busy={busy === 'approve'}
-              disabled={props.decisionsDisabled}
+              disabled={props.decisionsDisabled || (props.narrowWeb && gate === 'gate1' && (lineCount > 0 || comment.trim().length > 0))}
               onClick={props.onApprove}
             >
               {gate === 'gate1' ? 'Принять план' : 'Принять'} <kbd className="kbd-mini">{mod}↵</kbd>

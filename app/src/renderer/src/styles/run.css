@@ -1332,3 +1332,134 @@ body.is-col-resizing .monaco-editor {
 .run-files .chat-code {
   margin: 0;
 }
+
+@media (max-width: 600px) {
+  .os-web .run-v3 {
+    display: block;
+    overflow: hidden auto;
+    padding: 0 var(--s-3) var(--s-3);
+  }
+  .os-web .run-v3 > .run-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s-3);
+    padding: 0 var(--s-1) var(--s-3);
+  }
+  .os-web .title-row,
+  .os-web .run-actions {
+    flex-wrap: wrap;
+  }
+  .os-web .title-row {
+    gap: var(--s-2) var(--s-3);
+  }
+  .os-web .run-title h1 {
+    font-size: var(--fs-28);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .os-web .run-meta {
+    margin-top: var(--s-3);
+  }
+  .os-web .run-meta .chip {
+    max-width: 100%;
+  }
+  .os-web .run-v3 .tab-groups {
+    margin: var(--s-3) var(--s-3) 0;
+  }
+  .os-web .run-v3 .tab-groups > .grow {
+    display: none;
+  }
+  .os-web .run-v3 .pilltabs {
+    flex-wrap: wrap;
+    max-width: 100%;
+    border-radius: var(--r-xl);
+    row-gap: var(--s-1);
+  }
+  .os-web .run-v3 .pill-indicator {
+    display: none;
+  }
+  .os-web .run-v3 .pilltabs .tab.is-on,
+  html[data-material] .os-web .run-v3 .pilltabs .tab.is-on {
+    border-radius: var(--r-pill);
+    background: var(--bg-5) !important;
+  }
+  .os-web .run-main > .tab-body {
+    flex: 0 0 auto;
+    height: calc(100dvh - 72px);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='timeline'] {
+    height: auto;
+  }
+  .os-web .run-v3 .banner {
+    margin-left: var(--s-3);
+    margin-right: var(--s-3);
+  }
+  .os-web .gatebar {
+    margin: 0 var(--s-2) var(--s-2);
+    padding: var(--s-3);
+    gap: var(--s-3);
+  }
+  .os-web .gatebar .gate-sign {
+    display: none;
+  }
+  .os-web .gate-text {
+    min-width: 0;
+  }
+  .os-web .gatebar .gate-actions {
+    order: 6;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--s-2);
+    width: 100%;
+    margin-left: 0;
+  }
+  .os-web .gatebar .gate-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+    justify-content: center;
+    padding: 0 var(--s-3);
+  }
+  .os-web .gatebar .gate-actions .btn-approve {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .os-web .gate-comment.textarea {
+    min-height: calc(5lh + 2 * var(--s-3));
+  }
+  .os-web .run-main.is-gate-pinned .gatebar {
+    position: sticky;
+    bottom: calc(-1 * var(--s-3));
+    z-index: 22;
+    padding-bottom: max(var(--s-3), env(safe-area-inset-bottom));
+  }
+  .os-web .run-main.is-gate-pinned .gate-actions .btn:not(.btn-approve) {
+    flex: 1 1 0;
+    white-space: normal;
+    line-height: 1.3;
+  }
+  .os-web .run-main.is-gate-pinned .gate-comment.textarea {
+    min-height: 84px;
+  }
+  .os-web .run-actions .btn,
+  .os-web .desc-toggle {
+    position: relative;
+  }
+  .os-web .run-actions .btn::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+  }
+  .os-web .desc-toggle::after {
+    content: '';
+    position: absolute;
+    inset: -7px 0;
+  }
+}
+
+@media (hover: none) and (max-width: 600px) {
+  .os-web .gatebar .kbd-mini {
+    display: none;
+  }
+}
