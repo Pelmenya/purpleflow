@@ -431,6 +431,12 @@ const ATTENTION_INIT = String.raw`
 })();
 `;
 
+const ATTENTION_INIT_WITHOUT_NOTIFICATION = ATTENTION_INIT.replace(
+  'window.Notification = FakeNotification;',
+  'window.Notification = undefined;',
+);
+const ATTENTION_INIT_WITHOUT_AUDIO = ATTENTION_INIT.replace('window.AudioContext = FakeAudioContext;', 'window.AudioContext = undefined;');
+
 type AttentionPageState = {
   notifications: { title: string; options?: NotificationOptions; closed: boolean; onclick: (() => void) | null }[];
   audio: { state: AudioContextState; closes: number; close(): Promise<void> }[];
@@ -596,14 +602,19 @@ test('Ф8a внимание: отказ, ошибка запроса и повт
     await expect(notify).toHaveAttribute('aria-checked', 'false');
     await expect(sound).toHaveAttribute('aria-checked', 'true');
 
-    await page.evaluate(() => {
-      Object.defineProperty(window, 'Notification', { configurable: true, value: undefined });
-    });
-    await notify.click();
-    await expect(notify).toHaveAttribute('aria-checked', 'false');
-    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
-    await expect.poll(async () => (await attentionState(page)).sound).toBeGreaterThan(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    const withoutNotification = await page.context().newPage();
+    withoutNotification.on('pageerror', (error) => errors.push(error.message));
+    await withoutNotification.addInitScript(ATTENTION_INIT_WITHOUT_NOTIFICATION);
+    await withoutNotification.goto(`${service.origin}/settings/window`);
+    const missingNotify = withoutNotification.getByRole('switch', { name: 'Системные уведомления', exact: true });
+    await expect(withoutNotification.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await missingNotify.click();
+    await expect(missingNotify).toHaveAttribute('aria-checked', 'false');
+    await withoutNotification.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(withoutNotification)).sound).toBeGreaterThan(0);
+    await withoutNotification.close();
   } finally {
     if (app) await app.close();
     if (browser) await browser.close();
@@ -672,12 +683,15 @@ test('Ф8a внимание: исключения платформы не лом
     await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(3);
     expect((await attentionState(page)).sound).toBe(2);
 
-    await page.evaluate(() => {
-      Object.defineProperty(window, 'AudioContext', { configurable: true, value: undefined });
-    });
-    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(4);
-    expect((await attentionState(page)).sound).toBe(2);
+    const withoutAudio = await page.context().newPage();
+    withoutAudio.on('pageerror', (error) => errors.push(error.message));
+    await withoutAudio.addInitScript(ATTENTION_INIT_WITHOUT_AUDIO);
+    await withoutAudio.goto(`${service.origin}/settings/window`);
+    await expect(withoutAudio.getByRole('switch', { name: 'Системные уведомления', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await withoutAudio.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(() => withoutAudio.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(1);
+    expect((await attentionState(withoutAudio)).sound).toBe(0);
+    await withoutAudio.close();
   } finally {
     if (app) await app.close();
     if (browser) await browser.close();
