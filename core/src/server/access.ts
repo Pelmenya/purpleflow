@@ -267,7 +267,7 @@ function projectOrRunFiles(context: AccessContext, args: unknown[]): CallAdmissi
   const value = args[0];
   if (typeof value === 'string' && context.allowProject(value)) {
     const projectPath = canonicalProject(context, value);
-    if (!isRunFilesPath(context, value) || path.normalize(value) === projectPath) return { scope: [projectPath] };
+    if (!isRunFilesPath(context, value) || path.resolve(value) === projectPath) return { scope: [projectPath] };
   }
   if (isRunFilesPath(context, value)) {
     const runFiles = admitRunFiles(context, args);
