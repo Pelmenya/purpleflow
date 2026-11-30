@@ -2000,6 +2000,36 @@ body.is-side-resizing webview {
   border-radius: 12px;
   background: var(--bg-1);
 }
+@media (max-width: 600px) {
+  .os-web .tab-body[data-run-tab='files'] .chat-tree-search {
+    min-width: 0;
+  }
+  .os-web .tab-body[data-run-tab='files'] .chat-tree-row {
+    height: 44px;
+    min-height: 44px;
+  }
+  .os-web .tab-body[data-run-tab='git'] .git-branches-toggle {
+    white-space: nowrap;
+  }
+  .os-web .tab-body[data-run-tab='git'] .git-branches-toggle > .mono {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .os-web .tab-body[data-run-tab='git'] .git-branches-toggle > .muted,
+  .os-web .tab-body[data-run-tab='git'] .git-bar > .btn {
+    flex: none;
+  }
+  .os-web .tab-body[data-run-tab='git'] .git-row .git-meta {
+    display: none;
+  }
+  .os-web .tab-body[data-run-tab='git'] .git-row .git-msg {
+    order: -1;
+    flex: none;
+    max-width: 100%;
+  }
+}
+
 .chat-tree-pad {
   flex: none;
   width: 13px;

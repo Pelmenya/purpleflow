@@ -1460,6 +1460,33 @@ body.is-col-resizing .monaco-editor {
     position: absolute;
     inset: -7px 0;
   }
+  .os-web .run-main > .tab-body[data-run-tab='code'] .merge-check {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='code'] .merge-check > svg {
+    display: inline-block;
+    vertical-align: -2px;
+    margin-right: var(--s-2);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='files'],
+  .os-web .run-main > .tab-body[data-run-tab='git'] {
+    height: auto;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='files'] > .run-files,
+  .os-web .run-main > .tab-body[data-run-tab='git'] > .run-files {
+    position: static;
+    max-height: calc(100dvh - 72px);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='files']:has(.chat-file-view),
+  .os-web .run-main > .tab-body[data-run-tab='git']:has(.git-diff) {
+    height: calc(100dvh - 72px);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='files']:has(.chat-file-view) > .run-files,
+  .os-web .run-main > .tab-body[data-run-tab='git']:has(.git-diff) > .run-files {
+    position: absolute;
+    max-height: none;
+  }
 }
 
 @media (hover: none) and (max-width: 600px) {

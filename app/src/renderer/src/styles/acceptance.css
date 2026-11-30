@@ -898,6 +898,80 @@ button.file-chip:hover {
     position: absolute;
     inset: -10px;
   }
+  .os-web .run-main > .tab-body[data-run-tab='code'] .diff,
+  .os-web .run-main > .tab-body[data-run-tab='git'] .diff {
+    grid-template-rows: minmax(0, 112px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) !important;
+    padding: 0 var(--s-2) var(--s-2);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='code'] .diff-files-resize,
+  .os-web .run-main > .tab-body[data-run-tab='git'] .diff-files-resize {
+    display: none;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='code'] .diff-file-head,
+  .os-web .run-main > .tab-body[data-run-tab='git'] .diff-file-head {
+    flex-wrap: wrap;
+    gap: var(--s-1) var(--s-2);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] {
+    height: auto;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] > .pane-code {
+    position: static;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] .diff-wrap {
+    height: auto;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] .diff-notes-page {
+    flex: none;
+    overflow: visible;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] .note-loc {
+    position: relative;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='notes'] .note-loc::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='code']:has(> .pane-code > .empty) {
+    height: auto;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='code']:has(> .pane-code > .empty) > .pane-code {
+    position: static;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-head {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--s-4);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-title > div {
+    min-width: 0;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-link,
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-meta,
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-loc {
+    overflow-wrap: anywhere;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-link svg {
+    flex: none;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-refresh {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-action {
+    padding: var(--s-4);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-action-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s-2);
+  }
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-refresh .btn,
+  .os-web .run-main > .tab-body[data-run-tab='pr'] .pr-action-row .btn {
+    min-height: 44px;
+  }
 }
 
 @media (hover: none) and (max-width: 600px) {
