@@ -896,7 +896,7 @@ test('Ф8a каркас: меню', async () => {
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
-test('Ф8a каркас: проекты и новая задача', async ({}, testInfo) => {
+test('Ф8a каркас: проекты и новая задача', async (_fixtures, testInfo) => {
   // Длинный неразрывный путь и длинная ветка: «Репозиторий» обязан показать их целиком.
   const longRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pf-${'verylongdirectorynamewithoutbreaks'.repeat(3)}-`));
   const box = makeSandbox({ tmpRoot: longRoot });
@@ -929,6 +929,9 @@ test('Ф8a каркас: проекты и новая задача', async ({}, 
     expect(cols).toBe(1);
     await expectNoHorizontalScroll(page);
     await page.screenshot({ path: shot('01-projects') });
+    await setWidth(page, 1280, 900);
+    await page.screenshot({ path: shot('wide-projects') });
+    await setWidth(page, 360);
 
     // 02: меню поверх экрана.
     await page.locator('.side-mini .side-icon').first().click();
@@ -976,6 +979,9 @@ test('Ф8a каркас: проекты и новая задача', async ({}, 
     await expectNoHorizontalScroll(page);
     await page.evaluate(() => document.querySelectorAll('.scroll').forEach((el) => (el.scrollTop = 0)));
     await page.screenshot({ path: shot('03-project') });
+    await setWidth(page, 1280, 900);
+    await page.screenshot({ path: shot('wide-project') });
+    await setWidth(page, 360);
 
     // 18: новая задача в одну колонку, маршрут под описанием, кнопки от 44 px.
     await page.goto(`${service.origin}/?project=${encodeURIComponent(box.repo)}`);
@@ -1017,6 +1023,7 @@ test('Ф8a каркас: проекты и новая задача', async ({}, 
     await setWidth(page, 1280, 900);
     await expect(page.locator('aside.side')).toBeVisible();
     expect(await page.locator('.side-mini').count()).toBe(0);
+    await page.locator('.screen > .scroll').evaluate((el) => (el.scrollTop = 0));
     await page.screenshot({ path: shot('wide-new-task') });
   } finally {
     if (app) await app.close();

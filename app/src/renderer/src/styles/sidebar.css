@@ -452,6 +452,9 @@
     width: 44px;
     height: 44px;
   }
+  .os-web .side-list {
+    overscroll-behavior: contain;
+  }
   .os-web .side-create-scrim {
     pointer-events: none;
   }

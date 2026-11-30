@@ -470,6 +470,10 @@ input[type='number'].input {
     --page-top: var(--s-3);
     --page-bottom: var(--s-4);
   }
+  .os-web button,
+  .os-web a {
+    touch-action: manipulation;
+  }
   .os-web.app,
   .os-web.app.is-collapsed {
     grid-template-columns: minmax(0, 1fr);

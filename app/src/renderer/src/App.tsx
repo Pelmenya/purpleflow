@@ -149,7 +149,9 @@ export function App() {
   // Онбординг первого проекта — так же на всё окно: при первом запуске это главный шаг.
   if (v.name === 'welcome' || v.name === 'start') {
     return (
-      <div ref={onboardRef} className={`app app-onboard os-${bridge.platform}`}>{v.name === 'welcome' ? <WelcomeScreen /> : <FirstProjectScreen />}</div>
+      <div ref={onboardRef} className={`app app-onboard os-${bridge.platform}`}>
+        {v.name === 'welcome' ? <WelcomeScreen /> : <FirstProjectScreen />}
+      </div>
     );
   }
 
