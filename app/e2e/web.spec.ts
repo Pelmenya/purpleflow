@@ -338,7 +338,7 @@ test('окно в браузере: канонизация испорченно�
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
-test('версия ожидания: конфликт показывает новый план и не утверждает прогон', async () => {
+test('Ф8a прогон: версия ожидания — конфликт показывает новый план и не утверждает прогон', async () => {
   const box = makeSandbox();
   let service: WebService | undefined;
   let app: ElectronApplication | undefined;
@@ -351,6 +351,8 @@ test('версия ожидания: конфликт показывает но�
     const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
     app = opened.app;
     const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
     const approve = page.getByRole('button', { name: /^Принять план/ });
     await expect(approve).toBeEnabled({ timeout: 60_000 });
     await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
@@ -700,6 +702,302 @@ async function waitForGate(box: Sandbox, runId: string) {
     )
     .toBe(true);
 }
+
+test('Ф8a прогон: план', async ({ playwright: _playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  const shot = (name: string) => testInfo.outputPath(`${name}.png`);
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const approve = page.getByRole('button', { name: /^Принять план/ });
+    await expect(approve).toBeEnabled({ timeout: 60_000 });
+    await expect(page.locator('.plan').getByRole('heading', { name: 'Умножение', exact: true })).toBeVisible();
+
+    const main = page.locator('.run-main');
+    const gate = page.locator('.run-main > .gatebar');
+    await expect(main).toHaveClass(/is-gate-pinned/);
+    await expect(page.locator('.tab-body')).toHaveAttribute('data-run-tab', 'timeline');
+    await expect(gate).toHaveCSS('position', 'sticky');
+    await expect(gate.locator('.gate-text')).toHaveCount(0);
+    await expect(gate.locator('.gate-sign')).toBeHidden();
+    await expect(gate.locator('.kbd-mini')).toBeHidden();
+    for (const button of await gate.locator('.gate-actions .btn').all()) {
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    const actionsBox = (await gate.locator('.gate-actions').boundingBox())!;
+    expect((await approve.boundingBox())!.width).toBeGreaterThanOrEqual(actionsBox.width - 2);
+    const add = page.locator('.cm-add').first();
+    await expect(add).toBeVisible();
+    const hit = await add.evaluate((el) => {
+      const style = getComputedStyle(el, '::after');
+      return { width: parseFloat(style.width), height: parseFloat(style.height), opacity: getComputedStyle(el).opacity };
+    });
+    expect(hit).toEqual({ width: 44, height: 30, opacity: '1' });
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: shot('04-run-plan') });
+
+    // 06 → 06b: редактор замечания, затем счётчик и защита принятия.
+    await add.click();
+    const draft = page.getByPlaceholder('Что изменить в этом пункте');
+    await draft.fill('Добавь умножение дробей');
+    await page.screenshot({ path: shot('06-run-plan-comment') });
+    await page.getByRole('button', { name: 'Добавить', exact: true }).click();
+    await expect(page.locator('.cm-note')).toContainText('Добавь умножение дробей');
+    await expect(approve).toBeDisabled();
+    await expect(gate.locator('.gate-text')).toContainText('Замечаний к плану: 1');
+    await expect(gate.locator('.gate-text strong')).toBeHidden();
+    await page.screenshot({ path: shot('06b-run-plan-noted') });
+    await page.locator('.cm-note').getByTitle('Удалить', { exact: true }).click();
+    await expect(approve).toBeEnabled();
+
+    // 17c: общий черновик тоже защищает план; поле переживает поворот, на широком окне правила прежние.
+    await page.getByRole('button', { name: /^Вернуть с комментарием/ }).click();
+    const comment = page.locator('.gate-comment');
+    await comment.fill('Раздели план на две части: сначала умножение, потом дроби');
+    await expect(approve).toBeDisabled();
+    expect((await comment.boundingBox())!.height).toBe(84);
+    await page.screenshot({ path: shot('17c-run-plan-comment-open') });
+    await setWidth(page, 601);
+    await expect(comment).toHaveValue('Раздели план на две части: сначала умножение, потом дроби');
+    await expect(approve).toBeEnabled();
+    await setWidth(page, 600);
+    await expect(comment).toHaveValue('Раздели план на две части: сначала умножение, потом дроби');
+    await expect(approve).toBeDisabled();
+    await setWidth(page, 360, 420);
+    await comment.focus();
+    await expect(comment).toBeInViewport();
+    await expect(approve).toBeInViewport();
+    await expect(page.getByRole('button', { name: /^Вернуть/ })).toBeInViewport();
+    await page.screenshot({ path: shot('17c-run-plan-comment-open-keyboard') });
+    await comment.fill('');
+    await expect(approve).toBeEnabled();
+    await setWidth(page, 360);
+
+    // Закрытие деталей возвращает таймлайн и панель в обычный поток.
+    await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
+    await expect(page.locator('.details')).toHaveCount(0);
+    await expect(main).not.toHaveClass(/is-gate-pinned/);
+    await expect(gate).toHaveCSS('position', 'static');
+    await expect(gate.locator('.gate-text strong')).toBeVisible();
+    await expect(page.locator('.gantt.is-large')).toBeVisible();
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect(gate).toBeInViewport();
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a прогон: лимит и уточнение', async ({ playwright: _playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const clarifyId = await startRun(service, box.repo, 'Уточнение перед планом');
+    const limitId = await startRun(service, box.repo, 'Лимит после ревью');
+    await waitForGate(box, clarifyId);
+    await waitForGate(box, limitId);
+    const clarify = readRun(box, clarifyId);
+    writeRun(box, {
+      ...clarify,
+      next: 'gate0',
+      waitId: 'вопросы-мобильные',
+      clarify: { questions: [{ q: 'В каком формате нужен отчёт?' }, { q: 'Нужна ли сортировка по дате?' }] },
+    });
+    const limit = readRun(box, limitId);
+    const planAttempt = limit.attempts.find((a) => a.stage === 'plan')!;
+    const item = { file: 'src/math.js', line: 1, message: 'mul не проверяет аргументы', origin: 'unfixed' as const };
+    writeRun(box, {
+      ...limit,
+      next: 'limit',
+      waitId: 'лимит-мобильный',
+      reviews: [{ at: new Date().toISOString(), blocking: [item], notes: [] }],
+      stuck: { items: [item] },
+      attempts: [
+        ...limit.attempts,
+        { ...planAttempt, stage: 'review', attempt: 1, summary: 'Блокирующих: 1' },
+        { ...planAttempt, stage: 'review', attempt: 2, summary: 'Блокирующих: 1' },
+      ],
+    });
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${clarifyId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const clarifyButton = page.getByRole('button', { name: 'Ответить и продолжить' });
+    await expect(clarifyButton).toBeVisible({ timeout: 60_000 });
+    const hintBox = (await page.locator('.clarify-actions .muted').boundingBox())!;
+    const clarifyBox = (await clarifyButton.boundingBox())!;
+    expect(clarifyBox.y).toBeGreaterThanOrEqual(hintBox.y + hintBox.height - 1);
+    expect(clarifyBox.width).toBeGreaterThanOrEqual((await page.locator('.clarify-actions').boundingBox())!.width - 2);
+    expect(clarifyBox.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    await page.screenshot({ path: testInfo.outputPath('08-run-clarify.png') });
+
+    await page.goto(`${service.origin}/runs/${limitId}`);
+    const comment = page.locator('.gate-comment');
+    await expect(comment).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('.drawer-head .attempts .tab')).toHaveCount(2);
+    const titleBox = (await page.locator('.drawer-title').boundingBox())!;
+    const attemptsBox = (await page.locator('.drawer-head .attempts').boundingBox())!;
+    expect(attemptsBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 1);
+    const verdict = page.locator('.verdict');
+    await expect(verdict).toHaveCSS('flex-wrap', 'wrap');
+    await expect(verdict.locator(':scope > .mono')).toHaveCSS('flex-basis', '100%');
+    expect((await comment.boundingBox())!.height).toBeGreaterThan(84);
+    expect((await page.locator('.gate-actions').boundingBox())!.y).toBeGreaterThanOrEqual(
+      (await comment.boundingBox())!.y + (await comment.boundingBox())!.height - 1,
+    );
+    await expect(page.locator('.gate-text')).toContainText('Ревьюер вернул те же замечания');
+    await expect(page.locator('.gate-text strong')).toBeVisible();
+    await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    await page.locator('.run-v3').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: testInfo.outputPath('09-run-limit-end.png') });
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a прогон: общая раскладка', async ({ playwright: _playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    const reviewId = await startRun(service, box.repo, 'Разбор ревью кода');
+    await waitForGate(box, runId);
+    await waitForGate(box, reviewId);
+    const run = readRun(box, runId);
+    const planAttempt = run.attempts.find((a) => a.stage === 'plan')!;
+    writeRun(box, {
+      ...run,
+      visual: true,
+      pr: { url: 'https://example.test/pull/1', number: 1, base: 'main', createdAt: new Date().toISOString() },
+      attempts: [...run.attempts, { ...planAttempt, stage: 'visual', attempt: 1, output: 'Визуальная проверка завершена' }],
+      visuals: [{ at: new Date().toISOString(), url: 'http://example.test', blocking: [], notes: [], shots: [] }],
+    });
+    const review = readRun(box, reviewId);
+    const reviewAttempt = review.attempts.find((a) => a.stage === 'plan')!;
+    writeRun(box, {
+      ...review,
+      mode: 'review',
+      next: 'gate2',
+      waitId: 'разбор-мобильный',
+      review: { target: { kind: 'uncommitted' }, tip: review.baseCommit, label: 'Незакоммиченные изменения' },
+      reviews: [
+        {
+          at: new Date().toISOString(),
+          blocking: [{ file: 'src/math.js', line: 1, message: 'sub складывает вместо вычитания' }],
+          notes: [],
+        },
+      ],
+      attempts: [...review.attempts, { ...reviewAttempt, stage: 'review', attempt: 1 }],
+    });
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.getByRole('button', { name: /^Принять план/ })).toBeEnabled({ timeout: 60_000 });
+    await page.getByTitle('Свернуть детали (Esc)', { exact: true }).click();
+    await expect(page.locator('.details')).toHaveCount(0);
+    await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    await expect(page.locator('.gantt.is-large .gantt-track').first()).toHaveCSS('height', '8px');
+    await expect(page.locator('.gantt.is-large .gantt-name > span').first()).toHaveCSS('white-space', 'normal');
+    await expect(page.locator('.gantt.is-large .gantt-grid')).toBeHidden();
+    await expect(page.locator('.gantt.is-large .gantt-go span').first()).toBeHidden();
+    if (await page.locator('.gantt.is-large .gantt-bar b').count())
+      await expect(page.locator('.gantt.is-large .gantt-bar b').first()).toBeHidden();
+    const outer = page.locator('.run-v3');
+    expect(await outer.evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
+    expect(await outer.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('07-run-timeline.png') });
+    await outer.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await page.screenshot({ path: testInfo.outputPath('07-run-timeline-end.png') });
+
+    for (const [tab, pane] of [
+      ['Лог', '.tab-body > .pane:not(.is-hidden) .term'],
+      ['Браузер', '.tab-body > .pane-browser:not(.is-hidden)'],
+      ['Код', '.tab-body > .pane-code'],
+      ['Файлы', '.tab-body > .run-files'],
+      ['Git', '.tab-body > .run-files'],
+      ['Pull Request', '.tab-body > .pane:not(.is-hidden)'],
+    ] as const) {
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      await expect(page.locator('.tab-body')).toHaveAttribute(
+        'data-run-tab',
+        tab === 'Pull Request'
+          ? 'pr'
+          : tab === 'Лог'
+            ? 'log'
+            : tab === 'Браузер'
+              ? 'browser'
+              : tab === 'Код'
+                ? 'code'
+                : tab === 'Файлы'
+                  ? 'files'
+                  : 'git',
+      );
+      const box = await page.locator(pane).boundingBox();
+      expect(box!.height).toBeGreaterThan(100);
+      await expectNoHorizontalScroll(page);
+    }
+
+    // Соседняя карточка «План» не скрывает заголовок решения; итог агента и визуальная проверка имеют высоту.
+    await page.getByRole('tab', { name: 'Таймлайн', exact: true }).click();
+    await page.getByTitle('Открыть детали «План»', { exact: true }).click();
+    await expect(page.locator('.run-main > .gatebar .gate-text strong')).toBeVisible();
+    expect((await page.locator('.details .agent-out').boundingBox())!.height).toBeGreaterThan(100);
+    await page.getByTitle('Открыть детали «Визуальная проверка»', { exact: true }).click();
+    await expect(page.locator('.details .agent-result')).toBeVisible();
+    expect((await page.locator('.details .agent-result').boundingBox())!.height).toBeGreaterThan(100);
+    await setWidth(page, 1280, 900);
+    await expect(page.locator('.run-v3')).toHaveCSS('overflow', 'hidden');
+    await page.screenshot({ path: testInfo.outputPath('wide-run.png') });
+
+    await setWidth(page, 360);
+    await page.goto(`${service.origin}/runs/${reviewId}`);
+    await expect(page.locator('.gate-text strong')).toHaveText('Разбор', { timeout: 60_000 });
+    await expect(page.locator('.tab-body')).toHaveAttribute('data-run-tab', 'notes');
+    await expect(page.locator('.run-main')).not.toHaveClass(/is-gate-pinned/);
+    expect((await page.locator('.tab-body > .pane-code').boundingBox())!.height).toBeGreaterThan(100);
+    await page.getByRole('tab', { name: /^Код/ }).click();
+    await expect(page.locator('.tab-body')).toHaveAttribute('data-run-tab', 'code');
+    expect((await page.locator('.tab-body > .pane-code').boundingBox())!.height).toBeGreaterThan(100);
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: testInfo.outputPath('code-review-mobile.png') });
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
 
 test('Ф8a каркас: меню', async () => {
   const box = makeSandbox();
