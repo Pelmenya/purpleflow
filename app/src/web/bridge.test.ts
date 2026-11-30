@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { parse, stringify } from 'devalue';
-import type { CoreEvent } from '@purpleflow/core';
+import type { CoreEvent, RunFile } from '@purpleflow/core';
+import type { WebAttentionDeps } from './attention';
 import { createWebBridge, type WebBridgeDeps } from './bridge';
 import { WEB_BRIDGE_PLAN } from './plan';
 
@@ -43,7 +44,10 @@ function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status });
 }
 
-function fixture(handler: FetchHandler = async () => devalueResponse({ ok: true, result: null })) {
+function fixture(
+  handler: FetchHandler = async () => devalueResponse({ ok: true, result: null }),
+  attention?: Partial<WebAttentionDeps>,
+) {
   const requests: { url: string; init?: RequestInit }[] = [];
   const assigned: string[] = [];
   const timers: { fn: () => void; ms: number }[] = [];
@@ -88,7 +92,7 @@ function fixture(handler: FetchHandler = async () => devalueResponse({ ok: true,
     },
   };
   return {
-    bridge: createWebBridge(deps),
+    bridge: createWebBridge({ ...deps, ...(attention ? { attention } : {}) }),
     requests,
     assigned,
     timers,
@@ -698,4 +702,445 @@ test('сетевой сбой повторяет проверку, а CONNECTING
   await settle();
   assert.equal(requests.length, 2);
   assert.equal(stand.reloads, 1);
+});
+
+
+class FakeStorage implements Storage {
+  private values = new Map<string, string>();
+
+  constructor(seed: Record<string, string> = {}) {
+    for (const [key, value] of Object.entries(seed)) this.values.set(key, value);
+  }
+
+  get length(): number {
+    return this.values.size;
+  }
+
+  clear(): void {
+    this.values.clear();
+  }
+
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+
+  key(index: number): string | null {
+    return [...this.values.keys()][index] ?? null;
+  }
+
+  removeItem(key: string): void {
+    this.values.delete(key);
+  }
+
+  setItem(key: string, value: string): void {
+    this.values.set(key, value);
+  }
+}
+
+class FakeNotification {
+  static instances: FakeNotification[] = [];
+  static permission: NotificationPermission = 'granted';
+  static requests = 0;
+  static request: () => Promise<NotificationPermission> = async () => FakeNotification.permission;
+  static constructorError: Error | undefined;
+
+  static requestPermission(): Promise<NotificationPermission> {
+    FakeNotification.requests++;
+    return FakeNotification.request();
+  }
+
+  onclick: (() => void) | null = null;
+  closed = false;
+
+  constructor(readonly title: string, readonly options?: NotificationOptions) {
+    if (FakeNotification.constructorError) throw FakeNotification.constructorError;
+    FakeNotification.instances.push(this);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  static reset(): void {
+    FakeNotification.instances = [];
+    FakeNotification.permission = 'granted';
+    FakeNotification.requests = 0;
+    FakeNotification.request = async () => FakeNotification.permission;
+    FakeNotification.constructorError = undefined;
+  }
+}
+
+class FakeAudioContext {
+  static instances: FakeAudioContext[] = [];
+  static resume: () => Promise<void> = async () => {};
+  static constructorError: Error | undefined;
+
+  state: AudioContextState = 'suspended';
+  closes = 0;
+
+  constructor() {
+    if (FakeAudioContext.constructorError) throw FakeAudioContext.constructorError;
+    FakeAudioContext.instances.push(this);
+  }
+
+  async resume(): Promise<void> {
+    await FakeAudioContext.resume();
+    if (this.state === 'suspended') this.state = 'running';
+  }
+
+  async close(): Promise<void> {
+    this.closes++;
+    this.state = 'closed';
+  }
+
+  static reset(): void {
+    FakeAudioContext.instances = [];
+    FakeAudioContext.resume = async () => {};
+    FakeAudioContext.constructorError = undefined;
+  }
+}
+
+class FakeEvents {
+  private listeners = new Map<string, Set<(event: { persisted?: boolean }) => void>>();
+
+  addEventListener(type: string, fn: (event: { persisted?: boolean }) => void): void {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(fn);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type: string, fn: (event: { persisted?: boolean }) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  emit(type: string, event: { persisted?: boolean } = {}): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
+  }
+
+  count(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+}
+
+const attentionServer = {
+  toolPaths: {},
+  models: { planner: '', executor: '', reviewer: '' },
+  efforts: {},
+  agents: { planner: 'claude', executor: 'claude', reviewer: 'claude' },
+  enabledAgents: ['claude'],
+  agentTimeoutMin: 10,
+  testTimeoutMin: 20,
+  maxParallel: 5,
+  claudeAuth: 'env',
+  userConfig: true,
+  proxy: { baseUrl: '', codexBaseUrl: '', hasKey: false, enabled: false },
+};
+
+function attentionRun(patch: Partial<RunFile> = {}): RunFile {
+  return {
+    id: 'r1',
+    projectPath: '/project',
+    title: 'Проверка внимания',
+    status: 'waiting',
+    mode: 'task',
+    next: 'gate1',
+    waitId: 'w1',
+    waitNeedsHuman: true,
+    attempts: [],
+    gates: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  } as RunFile;
+}
+
+function makeAttentionStand(options: { hidden?: boolean; stored?: { sound: boolean; notify: boolean } } = {}) {
+  FakeNotification.reset();
+  FakeAudioContext.reset();
+  const windowEvents = new FakeEvents();
+  const documentEvents = new FakeEvents();
+  const document = {
+    hidden: options.hidden ?? true,
+    hasFocus: () => !document.hidden,
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
+    removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+  };
+  const window = {
+    focusCalls: 0,
+    focus() {
+      this.focusCalls++;
+    },
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+  };
+  const localStorage = new FakeStorage({
+    'purpleflow:web-attention:v1': JSON.stringify({ version: 1, sound: false, notify: false, ...options.stored }),
+  });
+  const sessionStorage = new FakeStorage();
+  let current = attentionRun();
+  const getRunCalls: string[] = [];
+  const stand = fixture(
+    async (url) => {
+      if (url === '/api/settings') return jsonResponse(attentionServer);
+      if (url === '/api/core/getRun') {
+        getRunCalls.push(url);
+        return devalueResponse({ ok: true, result: current });
+      }
+      return devalueResponse({ ok: true, result: attentionServer });
+    },
+    {
+      localStorage,
+      sessionStorage,
+      Notification: FakeNotification as unknown as typeof Notification,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      window: window as unknown as Window,
+      document: document as unknown as Document,
+    },
+  );
+  stand.bridge.onEvent(() => {});
+  const source = FakeEventSource.instances[0];
+  return {
+    ...stand,
+    source,
+    window,
+    windowEvents,
+    documentEvents,
+    document,
+    localStorage,
+    sessionStorage,
+    getRunCalls,
+    set current(run: RunFile) {
+      current = run;
+    },
+    publish(event: CoreEvent) {
+      if (event.type === 'run.updated') current = event.run;
+      source.emit(event.type, JSON.stringify(event));
+    },
+  };
+}
+
+async function activateSound(stand: ReturnType<typeof makeAttentionStand>): Promise<void> {
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+}
+
+test('Ф8a источник: человек, техническая остановка и успешное завершение без стартовых и повторных сигналов', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  const { bridge } = stand;
+  let chimes = 0;
+  const goes: string[] = [];
+  bridge.onChime(() => chimes++);
+  bridge.onGo((runId) => goes.push(runId));
+  await activateSound(stand);
+  await settle();
+  assert.equal(chimes, 0);
+  assert.equal(FakeNotification.instances.length, 0);
+
+  stand.publish({ type: 'gate.waiting', runId: 'r1', gate: 'gate1' });
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitNeedsHuman: false }) });
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'w1', waitNeedsHuman: true }) });
+  await settle();
+  assert.equal(chimes, 1);
+  assert.equal(FakeNotification.instances.length, 1);
+  assert.equal(FakeNotification.instances[0].options?.silent, true);
+
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'w1' }) });
+  await settle();
+  assert.equal(chimes, 1);
+  assert.equal(FakeNotification.instances.length, 1);
+
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitDecided: true }) });
+  stand.publish({ type: 'run.updated', run: attentionRun({ status: 'stopped', stop: { id: 'manual', reason: 'cancelled', at: '2026-01-01T00:00:00.000Z' } }) });
+  await settle();
+  assert.equal(chimes, 1);
+
+  stand.publish({
+    type: 'run.updated',
+    run: attentionRun({ status: 'stopped', stop: { id: 'technical', reason: 'stage_failed', at: '2026-01-01T00:00:00.000Z' }, message: 'Проверки упали' }),
+  });
+  await settle();
+  assert.equal(chimes, 2);
+  assert.equal(FakeNotification.instances.length, 2);
+
+  stand.publish({ type: 'run.updated', run: attentionRun({ status: 'finished', finishedAt: 'f1', waitId: undefined }) });
+  await settle();
+  assert.equal(chimes, 2);
+  stand.publish({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' });
+  await settle();
+  assert.equal(chimes, 3);
+  assert.equal(FakeNotification.instances.length, 3);
+
+  stand.publish({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' });
+  stand.publish({ type: 'run.finished', runId: 'missing', status: 'finished', reason: 'done' });
+  await settle();
+  assert.equal(chimes, 3);
+
+  stand.publish({ type: 'run.updated', run: attentionRun({ status: 'finished', finishedAt: 'f2', waitId: undefined }) });
+  stand.publish({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' });
+  await settle();
+  assert.equal(chimes, 4);
+  assert.equal(FakeNotification.instances.length, 4);
+
+  FakeNotification.instances[0].onclick?.();
+  assert.equal(stand.window.focusCalls, 1);
+  assert.equal(FakeNotification.instances[0].closed, true);
+  assert.deepEqual(goes, ['r1']);
+
+  stand.publish({ type: 'run.deleted', runId: 'r1' });
+  stand.publish({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' });
+  await settle();
+  assert.equal(chimes, 4);
+});
+
+test('Ф8a источник: задержанный снимок старого ожидания не выдаёт эффект после решения и нового waitId', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: false } });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  await activateSound(stand);
+  const replies: { run: RunFile; resolve: (response: Response) => void }[] = [];
+  const raced = fixture(async (url) => {
+    if (url === '/api/core/getRun') {
+      return new Promise<Response>((resolve) => replies.push({ run: current, resolve }));
+    }
+    if (url === '/api/settings') return jsonResponse(attentionServer);
+    return devalueResponse({ ok: true, result: attentionServer });
+  }, {
+    localStorage: stand.localStorage,
+    sessionStorage: new FakeStorage(),
+    Notification: FakeNotification as unknown as typeof Notification,
+    AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+    window: stand.window as unknown as Window,
+    document: stand.document as unknown as Document,
+  });
+  let chimesRaced = 0;
+  raced.bridge.onChime(() => chimesRaced++);
+  raced.bridge.onEvent(() => {});
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  let current = attentionRun({ waitId: 'old' });
+  const source = FakeEventSource.instances[1];
+  source.emit('run.updated', JSON.stringify({ type: 'run.updated', run: current }));
+  await settle();
+  assert.equal(replies.length, 1);
+
+  current = attentionRun({ waitId: 'old', waitDecided: true });
+  source.emit('run.updated', JSON.stringify({ type: 'run.updated', run: current }));
+  current = attentionRun({ waitId: 'new' });
+  source.emit('run.updated', JSON.stringify({ type: 'run.updated', run: current }));
+  await settle();
+  assert.equal(replies.length, 2);
+
+  replies[0].resolve(devalueResponse({ ok: true, result: attentionRun({ waitId: 'old' }) }));
+  await settle();
+  assert.equal(chimesRaced, 0);
+  replies[1].resolve(devalueResponse({ ok: true, result: attentionRun({ waitId: 'new' }) }));
+  await settle();
+  assert.equal(chimesRaced, 1);
+  assert.equal(chimes, 0);
+});
+
+test('Ф8a источник: новый finishedAt отменяет задержанную проверку прежнего завершения', async () => {
+  const replies: ((response: Response) => void)[] = [];
+  const localStorage = new FakeStorage({
+    'purpleflow:web-attention:v1': JSON.stringify({ version: 1, sound: true, notify: false }),
+  });
+  const events = new FakeEvents();
+  const stand = fixture(async (url) => {
+    if (url === '/api/core/getRun') return new Promise<Response>((resolve) => replies.push(resolve));
+    if (url === '/api/settings') return jsonResponse(attentionServer);
+    return devalueResponse({ ok: true, result: attentionServer });
+  }, {
+    localStorage,
+    sessionStorage: new FakeStorage(),
+    AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+    window: {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      focus: () => {},
+    } as unknown as Window,
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as Document,
+  });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  stand.bridge.onEvent(() => {});
+  events.emit('pointerdown');
+  await settle();
+  const source = FakeEventSource.instances[0];
+  source.emit('run.updated', JSON.stringify({ type: 'run.updated', run: attentionRun({ status: 'finished', finishedAt: 'f1' }) }));
+  source.emit('run.finished', JSON.stringify({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' }));
+  await settle();
+  assert.equal(replies.length, 1);
+  source.emit('run.updated', JSON.stringify({ type: 'run.updated', run: attentionRun({ status: 'finished', finishedAt: 'f2' }) }));
+  source.emit('run.finished', JSON.stringify({ type: 'run.finished', runId: 'r1', status: 'finished', reason: 'done' }));
+  await settle();
+  assert.equal(replies.length, 2);
+  replies[0](devalueResponse({ ok: true, result: attentionRun({ status: 'finished', finishedAt: 'f1' }) }));
+  await settle();
+  assert.equal(chimes, 0);
+  replies[1](devalueResponse({ ok: true, result: attentionRun({ status: 'finished', finishedAt: 'f2' }) }));
+  await settle();
+  assert.equal(chimes, 1);
+});
+
+test('Ф8a настройки: локальный и смешанный патчи, отказ службы и параллельные ключи', async () => {
+  const stand = makeAttentionStand();
+  const { bridge, requests } = stand;
+  await bridge.settings.get();
+  const sound = await bridge.settings.set({ sound: true });
+  assert.equal(sound.sound, true);
+  assert.equal(sound.notify, false);
+  assert.equal(requests.some((request) => request.url === '/api/core/settingsSet'), false);
+
+  const enabling = bridge.settings.set({ notify: true, maxParallel: 7 });
+  assert.equal(FakeNotification.requests, 1);
+  const enabled = await enabling;
+  assert.equal(enabled.notify, true);
+  assert.equal(enabled.sound, true);
+  const write = requests.find((request) => request.url === '/api/core/settingsSet');
+  assert.ok(write);
+  assert.deepEqual(parse(String(write.init?.body)).args, [{ maxParallel: 7 }]);
+
+  FakeNotification.permission = 'denied';
+  FakeNotification.request = async () => 'denied';
+  const denied = await bridge.settings.set({ notify: true, sound: false, maxParallel: 8 });
+  assert.equal(denied.notify, false);
+  assert.equal(denied.sound, false);
+  assert.equal(bridge.webAttention?.getState().permission, 'denied');
+
+  FakeNotification.permission = 'granted';
+  FakeNotification.request = async () => 'granted';
+  const both = await Promise.all([bridge.settings.set({ sound: true }), bridge.settings.set({ notify: true })]);
+  assert.equal(both[1].sound, true);
+  assert.equal(both[1].notify, true);
+  assert.deepEqual(JSON.parse(stand.localStorage.getItem('purpleflow:web-attention:v1')!), {
+    version: 1,
+    sound: true,
+    notify: true,
+  });
+});
+
+test('Ф8a настройки: два неизвестных исхода не фиксируют локальный выбор', async () => {
+  const responses = [brokenBodyResponse(200), brokenBodyResponse(200)];
+  const localStorage = new FakeStorage({
+    'purpleflow:web-attention:v1': JSON.stringify({ version: 1, sound: false, notify: false }),
+  });
+  const stand = fixture(async (url) => {
+    if (url === '/api/settings') return jsonResponse(attentionServer);
+    if (url === '/api/core/settingsSet') return responses.shift()!;
+    return devalueResponse({ ok: true, result: attentionServer });
+  }, { localStorage, sessionStorage: new FakeStorage() });
+  await stand.bridge.settings.get();
+  await assert.rejects(stand.bridge.settings.set({ sound: true, maxParallel: 9 }));
+  await assert.rejects(stand.bridge.settings.set({ sound: true, maxParallel: 9 }));
+  assert.equal(stand.bridge.webAttention?.getState().sound, false);
+  assert.deepEqual(JSON.parse(localStorage.getItem('purpleflow:web-attention:v1')!), {
+    version: 1,
+    sound: false,
+    notify: false,
+  });
 });

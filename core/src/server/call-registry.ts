@@ -1,6 +1,8 @@
 import type { CoreApi } from '../model/api.js';
 import type { CoreCommand } from '../model/protocol.js';
 
+export { attentionIntent } from './attention.js';
+
 export type Access =
   'run' | 'chat' | 'project' | 'projectOrRunFiles' | 'optionalProject' | 'command' | 'newChat' | 'list' | 'owner' | 'later';
 export type CallKind = 'read' | 'write';
@@ -165,9 +167,11 @@ export const BRIDGE_MEMBERS = {
   previewEmulate: { kind: 'write', run: 'unavailable', phase: 12 },
   'appCache.size': { kind: 'read', run: 'unavailable', phase: 11 },
   'appCache.clear': { kind: 'write', run: 'unavailable', phase: 11 },
-  onChime: { kind: 'read', run: 'unavailable', phase: 8 },
-  onGo: { kind: 'read', run: 'unavailable', phase: 8 },
-  testNotification: { kind: 'write', run: 'unavailable', phase: 8 },
+  'webAttention.getState': { kind: 'read', run: 'browser' },
+  'webAttention.onChange': { kind: 'read', run: 'browser' },
+  onChime: { kind: 'read', run: 'browser' },
+  onGo: { kind: 'read', run: 'browser' },
+  testNotification: { kind: 'write', run: 'browser' },
   onMaterial: { kind: 'read', run: 'unavailable', phase: 8 },
   setupStep: { kind: 'write', run: 'unavailable', phase: 11 },
   'update.state': { kind: 'read', run: 'browser', phase: 10 },
