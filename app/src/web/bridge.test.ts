@@ -1053,7 +1053,8 @@ test('Ф8a источник: задержанный снимок старого 
   assert.equal(chimes, 0);
 });
 
-test('Ф8a источник: решение во время отложенного resume отменяет звук и уведомление', async () => {
+test('Ф8a источник: решение во время отложенного resume отменяет звук и уведомление', async (t) => {
+  t.after(() => FakeAudioContext.reset());
   const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
   let chimes = 0;
   stand.bridge.onChime(() => chimes++);

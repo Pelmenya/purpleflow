@@ -285,7 +285,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
       if (!state.sound && !state.notify) return;
       markHandled(candidate.key);
       if (audioActivation) await audioActivation;
-      if (!active || disposed) return;
+      if (!active || disposed || currentKey(candidate.runId, finished) !== candidate.key) return;
       chime();
       showNotification(candidate, false);
     } catch {
