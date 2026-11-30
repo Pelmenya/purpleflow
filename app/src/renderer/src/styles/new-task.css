@@ -270,21 +270,6 @@
   .os-web .newtask .project {
     padding: var(--s-4);
   }
-  .os-web .review-target .segmented {
-    flex-wrap: wrap;
-    max-width: 100%;
-    border-radius: var(--r-xl);
-  }
-  .os-web .review-target > .dd {
-    width: 100%;
-    max-width: 100%;
-    min-height: 44px;
-  }
-  .os-web .screen > .scroll:has(.review-target .dd[aria-label='Коммит'][aria-expanded='true']) > .dd-pop {
-    left: var(--page-x) !important;
-    width: calc(100% - (var(--page-x) * 2)) !important;
-    max-width: calc(100% - (var(--page-x) * 2));
-  }
   .os-web .task-label {
     top: var(--s-5);
     left: var(--s-5);
