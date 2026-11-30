@@ -231,7 +231,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   async function activateAudio(selected = preferences.sound): Promise<boolean> {
     if (!active || disposed || !selected || !AudioContextAPI) return false;
     if (audioActivation) return audioActivation;
-    audioActivation = (async () => {
+    const activation = (async () => {
       try {
         if (!audioContext || audioContext.state === 'closed') audioContext = new AudioContextAPI();
         if (audioContext.state === 'suspended') await audioContext.resume();
@@ -239,10 +239,12 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
       } catch {
         return false;
       }
-    })().finally(() => {
-      audioActivation = undefined;
+    })();
+    const tracked = activation.finally(() => {
+      if (audioActivation === tracked) audioActivation = undefined;
     });
-    return audioActivation;
+    audioActivation = tracked;
+    return tracked;
   }
 
   function chime(): void {
