@@ -1425,6 +1425,45 @@ test('Ф8a вкладки: файлы и Git', async ({ playwright }, testInfo) 
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
+test('Ф8a вкладки: текущая длинная ветка Git остаётся видимой', async ({ playwright }) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo);
+    await waitForGate(box, runId);
+    const branchName = 'purpleflow/mobile-current-long-branch-name';
+    execFileSync('git', ['checkout', '-b', branchName], { cwd: box.repo, stdio: 'ignore' });
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors, playwright.chromium);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Свернуть чат', exact: true }).click();
+    await page.getByRole('tab', { name: 'Git', exact: true }).click();
+
+    const currentBranch = page.locator('.git-branches-toggle > .mono');
+    await expect(currentBranch).toHaveText(branchName, { timeout: 60_000 });
+    await expect(currentBranch).toHaveCSS('text-overflow', 'ellipsis');
+    const branchBox = (await currentBranch.boundingBox())!;
+    expect(branchBox.width).toBeGreaterThan(0);
+    expect(await currentBranch.evaluate((el) => el.scrollWidth)).toBeGreaterThan(branchBox.width);
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
 test('Ф8a вкладки: Pull Request', async ({ playwright }, testInfo) => {
   const box = makeSandbox();
   let service: WebService | undefined;

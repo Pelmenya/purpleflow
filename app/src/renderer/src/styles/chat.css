@@ -2012,7 +2012,7 @@ body.is-side-resizing webview {
     white-space: nowrap;
   }
   .os-web .tab-body[data-run-tab='git'] .git-branches-toggle > .mono {
-    min-width: 0;
+    min-width: 4ch;
     overflow: hidden;
     text-overflow: ellipsis;
   }
