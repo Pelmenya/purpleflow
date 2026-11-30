@@ -1053,6 +1053,28 @@ test('Ф8a источник: задержанный снимок старого 
   assert.equal(chimes, 0);
 });
 
+test('Ф8a источник: решение во время отложенного resume отменяет звук и уведомление', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  let resume!: () => void;
+  FakeAudioContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'during-resume' }) });
+  await settle();
+  assert.equal(stand.getRunCalls.length, 1);
+
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'during-resume', waitDecided: true }) });
+  resume();
+  await settle();
+  assert.equal(chimes, 0);
+  assert.equal(FakeNotification.instances.length, 0);
+});
+
 test('Ф8a источник: новый finishedAt отменяет задержанную проверку прежнего завершения', async () => {
   const replies: ((response: Response) => void)[] = [];
   const localStorage = new FakeStorage({
