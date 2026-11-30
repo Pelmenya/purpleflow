@@ -69,9 +69,7 @@ function candidateKey(run: RunFile, finished: boolean): string | null {
   return attentionIntent(run)?.key ?? null;
 }
 
-export function createWebAttention(
-  deps: Partial<WebAttentionDeps> & Pick<WebAttentionDeps, 'getRun'>,
-): WebAttention {
+export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAttentionDeps, 'getRun'>): WebAttention {
   const host = deps.window ?? (typeof window === 'undefined' ? undefined : window);
   const doc = deps.document ?? (typeof document === 'undefined' ? undefined : document);
   const NotificationAPI = deps.Notification ?? (typeof Notification === 'undefined' ? undefined : Notification);
@@ -113,7 +111,11 @@ export function createWebAttention(
         const value = JSON.parse(raw) as Partial<StoredPreferences>;
         if (value.version === 1 && typeof value.sound === 'boolean' && typeof value.notify === 'boolean') {
           fallbackPrefs = { sound: value.sound, notify: value.notify };
+        } else {
+          fallbackPrefs = DEFAULT_PREFS;
         }
+      } else {
+        fallbackPrefs = DEFAULT_PREFS;
       }
     } catch {
       // Хранилище может быть запрещено настройками браузера.
@@ -218,8 +220,8 @@ export function createWebAttention(
     );
   }
 
-  async function activateAudio(): Promise<boolean> {
-    if (!active || disposed || !preferences.sound || !AudioContextAPI) return false;
+  async function activateAudio(selected = preferences.sound): Promise<boolean> {
+    if (!active || disposed || !selected || !AudioContextAPI) return false;
     if (audioActivation) return audioActivation;
     audioActivation = (async () => {
       try {
@@ -249,6 +251,7 @@ export function createWebAttention(
         silent: true,
       });
       notifications.add(notification);
+      notification.onclose = () => notifications.delete(notification);
       notification.onclick = () => {
         if (disposed) return;
         try {
@@ -258,7 +261,7 @@ export function createWebAttention(
         }
         notification.close();
         notifications.delete(notification);
-        for (const fn of goes) fn(candidate.runId);
+        if (candidate.runId) for (const fn of goes) fn(candidate.runId);
       };
     } catch {
       updatePermission('unavailable');
@@ -335,11 +338,11 @@ export function createWebAttention(
     const versions = { ...choiceVersions };
     if (patch.sound !== undefined) {
       versions.sound = ++choiceVersions.sound;
-      if (patch.sound) void activateAudio();
+      if (patch.sound) void activateAudio(true);
     }
     if (patch.notify !== undefined) versions.notify = ++choiceVersions.notify;
     const requested = patch.notify === true ? requestPermission() : undefined;
-    if (patch.sound === true || (patch.sound === undefined && preferences.sound)) void activateAudio();
+    if (patch.sound === true || (patch.sound === undefined && preferences.sound)) void activateAudio(true);
     const allowed = await requested;
     await saveServer();
     if (disposed) return;
@@ -349,16 +352,17 @@ export function createWebAttention(
       next.notify = patch.notify && allowed === 'granted';
     }
     if (Object.keys(next).length > 0) writePreferences(next);
-    if (next.sound) void activateAudio();
+    if (next.sound) void activateAudio(true);
   }
 
   async function testNotification(): Promise<void> {
-    if (preferences.sound) {
-      await activateAudio();
-      chime();
-    }
+    const activation = preferences.sound ? activateAudio() : undefined;
     if (getState().notify) {
       showNotification({ key: 'test', runId: '', title: TEST_TITLE, text: TEST_BODY }, true);
+    }
+    if (activation) {
+      await activation;
+      chime();
     }
   }
 
@@ -376,6 +380,8 @@ export function createWebAttention(
     const context = audioContext;
     audioContext = undefined;
     if (context) void context.close().catch(() => {});
+    for (const notification of notifications) notification.close();
+    notifications.clear();
     if (!(event as PageTransitionEvent).persisted) dispose();
   };
   const onPageShow = (event: Event) => {

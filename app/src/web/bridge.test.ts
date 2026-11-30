@@ -44,10 +44,7 @@ function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status });
 }
 
-function fixture(
-  handler: FetchHandler = async () => devalueResponse({ ok: true, result: null }),
-  attention?: Partial<WebAttentionDeps>,
-) {
+function fixture(handler: FetchHandler = async () => devalueResponse({ ok: true, result: null }), attention?: Partial<WebAttentionDeps>) {
   const requests: { url: string; init?: RequestInit }[] = [];
   const assigned: string[] = [];
   const timers: { fn: () => void; ms: number }[] = [];
@@ -704,7 +701,6 @@ test('сетевой сбой повторяет проверку, а CONNECTING
   assert.equal(stand.reloads, 1);
 });
 
-
 class FakeStorage implements Storage {
   private values = new Map<string, string>();
 
@@ -752,7 +748,10 @@ class FakeNotification {
   onclick: (() => void) | null = null;
   closed = false;
 
-  constructor(readonly title: string, readonly options?: NotificationOptions) {
+  constructor(
+    readonly title: string,
+    readonly options?: NotificationOptions,
+  ) {
     if (FakeNotification.constructorError) throw FakeNotification.constructorError;
     FakeNotification.instances.push(this);
   }
@@ -774,6 +773,7 @@ class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
   static resume: () => Promise<void> = async () => {};
   static constructorError: Error | undefined;
+  static leaveSuspended = false;
 
   state: AudioContextState = 'suspended';
   closes = 0;
@@ -785,7 +785,7 @@ class FakeAudioContext {
 
   async resume(): Promise<void> {
     await FakeAudioContext.resume();
-    if (this.state === 'suspended') this.state = 'running';
+    if (this.state === 'suspended' && !FakeAudioContext.leaveSuspended) this.state = 'running';
   }
 
   async close(): Promise<void> {
@@ -797,6 +797,7 @@ class FakeAudioContext {
     FakeAudioContext.instances = [];
     FakeAudioContext.resume = async () => {};
     FakeAudioContext.constructorError = undefined;
+    FakeAudioContext.leaveSuspended = false;
   }
 }
 
@@ -898,7 +899,7 @@ function makeAttentionStand(options: { hidden?: boolean; stored?: { sound: boole
     },
   );
   stand.bridge.onEvent(() => {});
-  const source = FakeEventSource.instances[0];
+  const source = FakeEventSource.instances.at(-1)!;
   return {
     ...stand,
     source,
@@ -909,6 +910,9 @@ function makeAttentionStand(options: { hidden?: boolean; stored?: { sound: boole
     localStorage,
     sessionStorage,
     getRunCalls,
+    get reloads() {
+      return stand.reloads;
+    },
     set current(run: RunFile) {
       current = run;
     },
@@ -950,13 +954,20 @@ test('Ф8a источник: человек, техническая остано
   assert.equal(FakeNotification.instances.length, 1);
 
   stand.publish({ type: 'run.updated', run: attentionRun({ waitDecided: true }) });
-  stand.publish({ type: 'run.updated', run: attentionRun({ status: 'stopped', stop: { id: 'manual', reason: 'cancelled', at: '2026-01-01T00:00:00.000Z' } }) });
+  stand.publish({
+    type: 'run.updated',
+    run: attentionRun({ status: 'stopped', stop: { id: 'manual', reason: 'cancelled', at: '2026-01-01T00:00:00.000Z' } }),
+  });
   await settle();
   assert.equal(chimes, 1);
 
   stand.publish({
     type: 'run.updated',
-    run: attentionRun({ status: 'stopped', stop: { id: 'technical', reason: 'stage_failed', at: '2026-01-01T00:00:00.000Z' }, message: 'Проверки упали' }),
+    run: attentionRun({
+      status: 'stopped',
+      stop: { id: 'technical', reason: 'stage_failed', at: '2026-01-01T00:00:00.000Z' },
+      message: 'Проверки упали',
+    }),
   });
   await settle();
   assert.equal(chimes, 2);
@@ -998,20 +1009,23 @@ test('Ф8a источник: задержанный снимок старого 
   stand.bridge.onChime(() => chimes++);
   await activateSound(stand);
   const replies: { run: RunFile; resolve: (response: Response) => void }[] = [];
-  const raced = fixture(async (url) => {
-    if (url === '/api/core/getRun') {
-      return new Promise<Response>((resolve) => replies.push({ run: current, resolve }));
-    }
-    if (url === '/api/settings') return jsonResponse(attentionServer);
-    return devalueResponse({ ok: true, result: attentionServer });
-  }, {
-    localStorage: stand.localStorage,
-    sessionStorage: new FakeStorage(),
-    Notification: FakeNotification as unknown as typeof Notification,
-    AudioContext: FakeAudioContext as unknown as typeof AudioContext,
-    window: stand.window as unknown as Window,
-    document: stand.document as unknown as Document,
-  });
+  const raced = fixture(
+    async (url) => {
+      if (url === '/api/core/getRun') {
+        return new Promise<Response>((resolve) => replies.push({ run: current, resolve }));
+      }
+      if (url === '/api/settings') return jsonResponse(attentionServer);
+      return devalueResponse({ ok: true, result: attentionServer });
+    },
+    {
+      localStorage: stand.localStorage,
+      sessionStorage: new FakeStorage(),
+      Notification: FakeNotification as unknown as typeof Notification,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      window: stand.window as unknown as Window,
+      document: stand.document as unknown as Document,
+    },
+  );
   let chimesRaced = 0;
   raced.bridge.onChime(() => chimesRaced++);
   raced.bridge.onEvent(() => {});
@@ -1045,26 +1059,29 @@ test('Ф8a источник: новый finishedAt отменяет задерж
     'purpleflow:web-attention:v1': JSON.stringify({ version: 1, sound: true, notify: false }),
   });
   const events = new FakeEvents();
-  const stand = fixture(async (url) => {
-    if (url === '/api/core/getRun') return new Promise<Response>((resolve) => replies.push(resolve));
-    if (url === '/api/settings') return jsonResponse(attentionServer);
-    return devalueResponse({ ok: true, result: attentionServer });
-  }, {
-    localStorage,
-    sessionStorage: new FakeStorage(),
-    AudioContext: FakeAudioContext as unknown as typeof AudioContext,
-    window: {
-      addEventListener: events.addEventListener.bind(events),
-      removeEventListener: events.removeEventListener.bind(events),
-      focus: () => {},
-    } as unknown as Window,
-    document: {
-      hidden: false,
-      hasFocus: () => true,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    } as unknown as Document,
-  });
+  const stand = fixture(
+    async (url) => {
+      if (url === '/api/core/getRun') return new Promise<Response>((resolve) => replies.push(resolve));
+      if (url === '/api/settings') return jsonResponse(attentionServer);
+      return devalueResponse({ ok: true, result: attentionServer });
+    },
+    {
+      localStorage,
+      sessionStorage: new FakeStorage(),
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      window: {
+        addEventListener: events.addEventListener.bind(events),
+        removeEventListener: events.removeEventListener.bind(events),
+        focus: () => {},
+      } as unknown as Window,
+      document: {
+        hidden: false,
+        hasFocus: () => true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Document,
+    },
+  );
   let chimes = 0;
   stand.bridge.onChime(() => chimes++);
   stand.bridge.onEvent(() => {});
@@ -1091,10 +1108,15 @@ test('Ф8a настройки: локальный и смешанный патч
   const stand = makeAttentionStand();
   const { bridge, requests } = stand;
   await bridge.settings.get();
-  const sound = await bridge.settings.set({ sound: true });
+  const enablingSound = bridge.settings.set({ sound: true });
+  assert.equal(FakeAudioContext.instances.length, 1, 'контекст создан синхронно в жесте включения');
+  const sound = await enablingSound;
   assert.equal(sound.sound, true);
   assert.equal(sound.notify, false);
-  assert.equal(requests.some((request) => request.url === '/api/core/settingsSet'), false);
+  assert.equal(
+    requests.some((request) => request.url === '/api/core/settingsSet'),
+    false,
+  );
 
   const enabling = bridge.settings.set({ notify: true, maxParallel: 7 });
   assert.equal(FakeNotification.requests, 1);
@@ -1129,11 +1151,14 @@ test('Ф8a настройки: два неизвестных исхода не �
   const localStorage = new FakeStorage({
     'purpleflow:web-attention:v1': JSON.stringify({ version: 1, sound: false, notify: false }),
   });
-  const stand = fixture(async (url) => {
-    if (url === '/api/settings') return jsonResponse(attentionServer);
-    if (url === '/api/core/settingsSet') return responses.shift()!;
-    return devalueResponse({ ok: true, result: attentionServer });
-  }, { localStorage, sessionStorage: new FakeStorage() });
+  const stand = fixture(
+    async (url) => {
+      if (url === '/api/settings') return jsonResponse(attentionServer);
+      if (url === '/api/core/settingsSet') return responses.shift()!;
+      return devalueResponse({ ok: true, result: attentionServer });
+    },
+    { localStorage, sessionStorage: new FakeStorage() },
+  );
   await stand.bridge.settings.get();
   await assert.rejects(stand.bridge.settings.set({ sound: true, maxParallel: 9 }));
   await assert.rejects(stand.bridge.settings.set({ sound: true, maxParallel: 9 }));
@@ -1143,4 +1168,165 @@ test('Ф8a настройки: два неизвестных исхода не �
     sound: false,
     notify: false,
   });
+});
+
+test('Ф8a жизненный цикл: BFCache восстанавливает один набор обработчиков, reset и отписка не дают дублей', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let chimes = 0;
+  const offChime = stand.bridge.onChime(() => chimes++);
+  await activateSound(stand);
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'before-cache' }) });
+  await settle();
+  assert.equal(chimes, 1);
+  assert.equal(FakeAudioContext.instances[0].state, 'running');
+
+  stand.windowEvents.emit('pagehide', { persisted: true });
+  assert.equal(FakeAudioContext.instances[0].state, 'closed');
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'hidden' }) });
+  await settle();
+  assert.equal(chimes, 1);
+  stand.windowEvents.emit('pageshow', { persisted: true });
+  for (const type of ['pointerdown', 'keydown', 'focus', 'storage', 'pagehide', 'pageshow']) {
+    assert.equal(stand.windowEvents.count(type), 1, type);
+  }
+  assert.equal(stand.documentEvents.count('visibilitychange'), 1);
+
+  await activateSound(stand);
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'after-cache' }) });
+  await settle();
+  assert.equal(chimes, 2);
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'after-cache' }) });
+  stand.source.emit('reset', '{}');
+  await settle();
+  assert.equal(chimes, 2);
+  assert.equal(stand.reloads, 1);
+
+  offChime();
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'unsubscribed' }) });
+  await settle();
+  assert.equal(chimes, 2);
+  stand.windowEvents.emit('pagehide', { persisted: false });
+  assert.equal(stand.windowEvents.count('pointerdown'), 0);
+  assert.equal(stand.documentEvents.count('visibilitychange'), 0);
+});
+
+test('Ф8a журнал: новый экземпляр моста не повторяет ключ из sessionStorage', async () => {
+  const first = makeAttentionStand({ stored: { sound: true, notify: false } });
+  let firstChimes = 0;
+  first.bridge.onChime(() => firstChimes++);
+  await activateSound(first);
+  first.publish({ type: 'run.updated', run: attentionRun({ waitId: 'persisted' }) });
+  await settle();
+  assert.equal(firstChimes, 1);
+
+  const second = makeAttentionStand({ stored: { sound: true, notify: false } });
+  let secondChimes = 0;
+  second.bridge.onChime(() => secondChimes++);
+  await activateSound(second);
+  second.publish({ type: 'run.updated', run: attentionRun({ waitId: 'persisted' }) });
+  await settle();
+  assert.equal(secondChimes, 1, 'у новой вкладки независимый журнал');
+
+  const thirdEvents = new FakeEvents();
+  const third = fixture(
+    async (url) => {
+      if (url === '/api/core/getRun') return devalueResponse({ ok: true, result: attentionRun({ waitId: 'persisted' }) });
+      if (url === '/api/settings') return jsonResponse(attentionServer);
+      return devalueResponse({ ok: true, result: attentionServer });
+    },
+    {
+      localStorage: second.localStorage,
+      sessionStorage: second.sessionStorage,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      window: {
+        addEventListener: thirdEvents.addEventListener.bind(thirdEvents),
+        removeEventListener: thirdEvents.removeEventListener.bind(thirdEvents),
+        focus: () => {},
+      } as unknown as Window,
+      document: {
+        hidden: false,
+        hasFocus: () => true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Document,
+    },
+  );
+  let thirdChimes = 0;
+  third.bridge.onChime(() => thirdChimes++);
+  third.bridge.onEvent(() => {});
+  thirdEvents.emit('pointerdown');
+  await settle();
+  FakeEventSource.instances[2].emit('run.updated', JSON.stringify({ type: 'run.updated', run: attentionRun({ waitId: 'persisted' }) }));
+  await settle();
+  assert.equal(thirdChimes, 0, 'перезагрузка той же вкладки сохраняет журнал');
+});
+
+test('Ф8a отказы API: звук и системный канал продолжают работать независимо', async () => {
+  const notificationFailure = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let chimes = 0;
+  notificationFailure.bridge.onChime(() => chimes++);
+  await activateSound(notificationFailure);
+  FakeNotification.constructorError = new Error('Показ запрещён');
+  notificationFailure.publish({ type: 'run.updated', run: attentionRun({ waitId: 'constructor' }) });
+  await settle();
+  assert.equal(chimes, 1);
+  assert.equal(notificationFailure.bridge.webAttention?.getState().notify, false);
+  assert.equal(notificationFailure.bridge.webAttention?.getState().permission, 'unavailable');
+
+  for (const failure of ['create', 'resume', 'suspended'] as const) {
+    const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+    let silentChimes = 0;
+    stand.bridge.onChime(() => silentChimes++);
+    if (failure === 'create') FakeAudioContext.constructorError = new Error('Нет аудио');
+    if (failure === 'resume') FakeAudioContext.resume = async () => Promise.reject(new Error('Resume запрещён'));
+    if (failure === 'suspended') FakeAudioContext.leaveSuspended = true;
+    await activateSound(stand);
+    stand.publish({ type: 'run.updated', run: attentionRun({ waitId: failure }) });
+    await settle();
+    assert.equal(silentChimes, 0, failure);
+    assert.equal(FakeNotification.instances.length, 1, failure);
+    assert.equal(stand.bridge.webAttention?.getState().notify, true, failure);
+  }
+});
+
+test('Ф8a разрешение: отзыв выключает только системный канал и не включается сам после возврата', async () => {
+  const stand = makeAttentionStand();
+  const { bridge } = stand;
+  await bridge.settings.get();
+  await bridge.settings.set({ sound: true, notify: true });
+  assert.equal(bridge.webAttention?.getState().notify, true);
+
+  FakeNotification.permission = 'denied';
+  stand.windowEvents.emit('focus');
+  assert.deepEqual(bridge.webAttention?.getState(), { sound: true, notify: false, permission: 'denied' });
+  FakeNotification.permission = 'granted';
+  stand.windowEvents.emit('focus');
+  assert.deepEqual(bridge.webAttention?.getState(), { sound: true, notify: false, permission: 'granted' });
+
+  for (const result of ['default', 'throw', 'reject'] as const) {
+    FakeNotification.permission = 'default';
+    if (result === 'default') FakeNotification.request = async () => 'default';
+    if (result === 'throw')
+      FakeNotification.request = () => {
+        throw new Error('Нет жеста');
+      };
+    if (result === 'reject') FakeNotification.request = async () => Promise.reject(new Error('Отклонено'));
+    const saved = await bridge.settings.set({ notify: true });
+    assert.equal(saved.notify, false, result);
+    assert.equal(saved.sound, true, result);
+    assert.equal(bridge.webAttention?.getState().permission, result === 'default' ? 'default' : 'unavailable');
+  }
+});
+
+test('Ф8a проба: системный показ начинается в жесте до завершения аудио resume', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let resume!: () => void;
+  FakeAudioContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  const testing = stand.bridge.testNotification();
+  assert.equal(FakeNotification.instances.length, 1);
+  resume();
+  await testing;
 });

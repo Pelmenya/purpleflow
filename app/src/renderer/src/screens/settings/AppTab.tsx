@@ -1,4 +1,5 @@
 // Вкладка «Приложение»: прозрачность окна, уведомления, обновления и место на диске.
+import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui';
 import { bridge } from '../../lib/api';
 import { useStore } from '../../lib/store';
@@ -7,6 +8,23 @@ import { StoragePanel } from './StoragePanel';
 export function AppTab() {
   const { state, saveSettings } = useStore();
   const s = state.settings!;
+  const webAttention = bridge.webAttention;
+  const [webState, setWebState] = useState(webAttention?.getState());
+  const [testError, setTestError] = useState('');
+  useEffect(() => webAttention?.onChange(setWebState), [webAttention]);
+  const sound = webAttention ? (webState?.sound ?? false) : s.sound;
+  const notify = webAttention ? (webState?.notify ?? false) : s.notify;
+  const toggleValues = { sound, notify };
+
+  async function test(): Promise<void> {
+    setTestError('');
+    try {
+      await bridge.testNotification();
+    } catch (error) {
+      setTestError(error instanceof Error ? error.message : 'Недоступно в браузере');
+    }
+  }
+
   return (
     <>
       <section className="panel">
@@ -40,7 +58,7 @@ export function AppTab() {
               решения, — на значке в доке.
             </p>
           </div>
-          <Button tone="quiet" onClick={() => void bridge.testNotification()}>
+          <Button tone="quiet" onClick={() => void test()}>
             Проверить
           </Button>
         </header>
@@ -54,16 +72,25 @@ export function AppTab() {
             <button
               key={t.key}
               role="switch"
-              aria-checked={s[t.key]}
-              disabled={bridge.web === true}
-              className={`switch ${s[t.key] ? 'is-on' : ''}`}
-              onClick={() => void saveSettings({ [t.key]: !s[t.key] })}
+              aria-checked={toggleValues[t.key]}
+              className={`switch ${toggleValues[t.key] ? 'is-on' : ''}`}
+              onClick={() => void saveSettings({ [t.key]: !toggleValues[t.key] })}
             >
               <i />
               <span>{t.label}</span>
             </button>
           ))}
         </div>
+        {webState?.permission === 'denied' ? (
+          <p role="status" className="muted">
+            Браузер запретил уведомления. Разрешите их в настройках этого сайта и включите снова.
+          </p>
+        ) : null}
+        {testError || webState?.permission === 'unavailable' ? (
+          <p role="status" className="inline-error">
+            {testError || 'Недоступно в браузере'}
+          </p>
+        ) : null}
       </section>
       <section className="panel">
         <header className="panel-head">

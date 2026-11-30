@@ -12,7 +12,7 @@ import {
   type Page,
   type Route,
 } from '@playwright/test';
-import type { PrDetails, RunFile } from '@purpleflow/core';
+import type { CoreEvent, PrDetails, RunFile } from '@purpleflow/core';
 import { parse, stringify } from 'devalue';
 import { makeSandbox, type Sandbox } from './harness';
 import { startWebService, type WebService } from './web-service';
@@ -102,12 +102,15 @@ async function openWeb(
   url: string,
   errors: string[],
   chromium: BrowserType,
+  initScript?: string,
 ): Promise<{ app?: ElectronApplication; browser?: Browser; page: Page }>;
-async function openWeb(box: Sandbox, service: WebService, url: string, errors: string[], chromium?: BrowserType) {
+async function openWeb(box: Sandbox, service: WebService, url: string, errors: string[], chromium?: BrowserType, initScript?: string) {
   if (chromium && process.env.PURPLEFLOW_F8A_CHROMIUM === '1') {
     const browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.on('pageerror', (error) => errors.push(error.message));
+    if (initScript) await page.addInitScript(initScript);
     await page.goto(url);
     await page.getByLabel('Секрет').fill(service.secret);
     await page.getByRole('button', { name: 'Войти', exact: true }).click();
@@ -127,6 +130,7 @@ async function openWeb(box: Sandbox, service: WebService, url: string, errors: s
   });
   const page = await app.firstWindow();
   page.on('pageerror', (error) => errors.push(error.message));
+  if (initScript) await page.addInitScript(initScript);
   await page.getByLabel('Секрет').fill(service.secret);
   await page.getByRole('button', { name: 'Войти', exact: true }).click();
   await expect(page).toHaveURL(url);
@@ -295,17 +299,21 @@ test('настройки службы в браузере: сохранение 
     app = opened.app;
     let page = opened.page;
 
-    const switches = [
+    const disabledSwitches = [
       page.getByRole('switch', { name: /^(Непрозрачное|Прозрачное)$/ }),
-      page.getByRole('switch', { name: 'Системные уведомления', exact: true }),
-      page.getByRole('switch', { name: 'Звук', exact: true }),
       page.getByRole('switch', { name: /^(Не отправлять|Отправлять)$/ }),
     ];
-    for (const toggle of switches) {
+    for (const toggle of disabledSwitches) {
       await expect(toggle).toBeVisible();
       await expect(toggle).toBeDisabled();
       await expect(toggle).toHaveCSS('cursor', 'default');
       await expect(toggle).toHaveCSS('opacity', '0.4');
+    }
+    for (const name of ['Системные уведомления', 'Звук']) {
+      const toggle = page.getByRole('switch', { name, exact: true });
+      await expect(toggle).toBeEnabled();
+      await expect(toggle).toHaveCSS('opacity', '1');
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
     }
     await expect(page.getByRole('button', { name: 'Проверить', exact: true })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Проверить обновления', exact: true })).toBeEnabled();
@@ -329,6 +337,350 @@ test('настройки службы в браузере: сохранение 
     expect((await readServiceSettings(service)).maxParallel).toBe(6);
   } finally {
     if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+const ATTENTION_INIT = String.raw`
+(() => {
+  const state = window.__f8a = {
+    sources: [], notifications: [], audio: [], sound: 0,
+    permission: 'granted', permissionRequests: 0,
+    hidden: true, notificationError: null, audioError: null,
+    staySuspended: false,
+    permissionRequest: async () => state.permission,
+    audioResume: async () => {},
+  };
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      state.sources.push(this);
+    }
+    addEventListener(type, fn) {
+      const listeners = this.listeners.get(type) || new Set();
+      listeners.add(fn);
+      this.listeners.set(type, listeners);
+    }
+    close() { this.readyState = 2; }
+  }
+  class FakeNotification {
+    static get permission() { return state.permission; }
+    static requestPermission() {
+      state.permissionRequests++;
+      return state.permissionRequest();
+    }
+    constructor(title, options) {
+      if (state.notificationError) throw state.notificationError;
+      this.title = title;
+      this.options = options;
+      this.closed = false;
+      this.onclick = null;
+      this.onclose = null;
+      state.notifications.push(this);
+    }
+    close() {
+      this.closed = true;
+      if (this.onclose) this.onclose();
+    }
+  }
+  const node = () => ({ connect: (target) => target });
+  class FakeAudioContext {
+    constructor() {
+      if (state.audioError) throw state.audioError;
+      this.state = 'suspended';
+      this.currentTime = 0;
+      this.destination = {};
+      this.closes = 0;
+      state.audio.push(this);
+    }
+    async resume() {
+      await state.audioResume();
+      this.state = state.staySuspended ? 'suspended' : 'running';
+    }
+    async close() { this.closes++; this.state = 'closed'; }
+    createOscillator() {
+      return {
+        ...node(), type: 'sine', frequency: { value: 0 },
+        start: () => { state.sound++; }, stop: () => {},
+      };
+    }
+    createGain() {
+      return {
+        ...node(),
+        gain: {
+          setValueAtTime: () => {}, linearRampToValueAtTime: () => {},
+          exponentialRampToValueAtTime: () => {},
+        },
+      };
+    }
+  }
+  window.EventSource = FakeEventSource;
+  window.Notification = FakeNotification;
+  window.AudioContext = FakeAudioContext;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => state.hidden });
+  Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => !state.hidden });
+  state.emit = (event) => {
+    for (const source of state.sources) {
+      for (const fn of source.listeners.get(event.type) || []) fn({ data: JSON.stringify(event) });
+    }
+  };
+})();
+`;
+
+type AttentionPageState = {
+  notifications: { title: string; options?: NotificationOptions; closed: boolean; onclick: (() => void) | null }[];
+  audio: { state: AudioContextState; closes: number; close(): Promise<void> }[];
+  sound: number;
+  permission: NotificationPermission;
+  permissionRequests: number;
+  hidden: boolean;
+  notificationError: Error | null;
+  audioError: Error | null;
+  staySuspended: boolean;
+  permissionRequest: () => Promise<NotificationPermission>;
+  audioResume: () => Promise<void>;
+  emit(event: CoreEvent): void;
+};
+
+async function attentionState(page: Page): Promise<Pick<AttentionPageState, 'sound' | 'permissionRequests'>> {
+  return page.evaluate(() => {
+    const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+    return { sound: state.sound, permissionRequests: state.permissionRequests };
+  });
+}
+
+test('Ф8a внимание: настройки, проба, переход и восстановление профиля', async ({ playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo, 'Проверка внимания открытой вкладки');
+    await waitForGate(box, runId);
+    const opened = await openWeb(box, service, `${service.origin}/settings/window`, errors, playwright.chromium, ATTENTION_INIT);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect((await attentionState(page)).permissionRequests).toBe(0);
+
+    await page.getByRole('switch', { name: 'Звук', exact: true }).click();
+    await expect(page.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('switch', { name: 'Системные уведомления', exact: true }).click();
+    await expect(page.getByRole('switch', { name: 'Системные уведомления', exact: true })).toHaveAttribute('aria-checked', 'true');
+    expect((await attentionState(page)).permissionRequests).toBe(1);
+
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(page)).sound).toBe(2);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(1);
+    expect(
+      await page.evaluate(() => {
+        const notification = (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications[0];
+        return { title: notification.title, body: notification.options?.body };
+      }),
+    ).toEqual({ title: 'notify:test', body: 'notify:test' });
+
+    const run = { ...readRun(box, runId), waitNeedsHuman: true };
+    writeRun(box, run);
+    await page.evaluate((event) => (window as unknown as { __f8a: AttentionPageState }).__f8a.emit(event), {
+      type: 'run.updated',
+      run,
+    } as CoreEvent);
+    await expect.poll(async () => (await attentionState(page)).sound).toBe(4);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(2);
+    await page.evaluate(() => {
+      const notification = (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.at(-1)!;
+      notification.onclick?.();
+    });
+    await expect(page).toHaveURL(`${service.origin}/runs/${runId}`);
+
+    await page.goto(`${service.origin}/settings/window`);
+    await page.reload();
+    await expect(page.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('switch', { name: 'Системные уведомления', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(page)).sound).toBe(2);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      'нет горизонтальной прокрутки на 360 px',
+    ).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('f8a-notify-360.png'), fullPage: true });
+
+    await page.setViewportSize({ width: 601, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('f8a-notify-601.png'), fullPage: true });
+
+    const second = await page.context().newPage();
+    second.on('pageerror', (error) => errors.push(error.message));
+    await second.addInitScript(ATTENTION_INIT);
+    await second.goto(`${service.origin}/settings/window`);
+    await expect(second.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await second.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(second)).sound).toBe(2);
+    expect((await attentionState(page)).sound).toBe(2);
+    await second.close();
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a внимание: отказ, ошибка запроса и повторное разрешение', async ({ playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const opened = await openWeb(box, service, `${service.origin}/settings/window`, errors, playwright.chromium, ATTENTION_INIT);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await page.setViewportSize({ width: 360, height: 740 });
+    const notify = page.getByRole('switch', { name: 'Системные уведомления', exact: true });
+    const sound = page.getByRole('switch', { name: 'Звук', exact: true });
+    await sound.click();
+    await expect(sound).toHaveAttribute('aria-checked', 'true');
+
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.permission = 'denied';
+      state.permissionRequest = async () => 'denied';
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByText('Браузер запретил уведомления. Разрешите их в настройках этого сайта и включите снова.')).toBeVisible();
+    await expect(sound).toHaveAttribute('aria-checked', 'true');
+    await page.screenshot({ path: testInfo.outputPath('f8a-denied-360.png'), fullPage: true });
+
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.permission = 'granted';
+      state.permissionRequest = async () => 'granted';
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByText('Браузер запретил уведомления. Разрешите их в настройках этого сайта и включите снова.')).toHaveCount(0);
+
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.permission = 'default';
+      state.permissionRequest = () => {
+        throw new Error('Запрос запрещён платформой');
+      };
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByText('Недоступно в браузере', { exact: true })).toBeVisible();
+    await expect(sound).toHaveAttribute('aria-checked', 'true');
+
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.permissionRequest = async () => {
+        throw new Error('Запрос отклонён');
+      };
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await expect(sound).toHaveAttribute('aria-checked', 'true');
+
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'Notification', { configurable: true, value: undefined });
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(page)).sound).toBeGreaterThan(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a внимание: исключения платформы не ломают независимый канал', async ({ playwright }) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const opened = await openWeb(box, service, `${service.origin}/settings/window`, errors, playwright.chromium, ATTENTION_INIT);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    const notify = page.getByRole('switch', { name: 'Системные уведомления', exact: true });
+    const sound = page.getByRole('switch', { name: 'Звук', exact: true });
+    await sound.click();
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'true');
+
+    await page.evaluate(() => {
+      (window as unknown as { __f8a: AttentionPageState }).__f8a.notificationError = new Error('Показ запрещён');
+    });
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect(notify).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(async () => (await attentionState(page)).sound).toBe(2);
+    await expect(page.getByText('Недоступно в браузере', { exact: true })).toBeVisible();
+
+    await page.evaluate(async () => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.notificationError = null;
+      state.audioError = new Error('AudioContext недоступен');
+      state.audioResume = async () => {};
+      for (const context of state.audio) await context.close();
+    });
+    await notify.click();
+    await expect(notify).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(1);
+    expect((await attentionState(page)).sound).toBe(2);
+
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.audioError = null;
+      state.audioResume = async () => {
+        throw new Error('resume отклонён');
+      };
+    });
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(2);
+    expect((await attentionState(page)).sound).toBe(2);
+
+    await page.evaluate(() => {
+      const state = (window as unknown as { __f8a: AttentionPageState }).__f8a;
+      state.audioResume = async () => {};
+      state.staySuspended = true;
+    });
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(3);
+    expect((await attentionState(page)).sound).toBe(2);
+
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'AudioContext', { configurable: true, value: undefined });
+    });
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(4);
+    expect((await attentionState(page)).sound).toBe(2);
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
     if (service) await service.stop();
     box.cleanup();
   }

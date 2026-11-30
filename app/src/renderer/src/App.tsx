@@ -189,9 +189,15 @@ export function App() {
 }
 
 /** Короткий мягкий двухтоновый сигнал без звуковых файлов. */
-function chime() {
+function chime(context?: AudioContext) {
+  const owned = !context;
+  let ctx: AudioContext | undefined;
   try {
-    const ctx = new AudioContext();
+    ctx = context ?? new AudioContext();
+    if (ctx.state === 'suspended') {
+      if (owned) void ctx.close().catch(() => {});
+      return;
+    }
     const now = ctx.currentTime;
     for (const [i, f] of [880, 1318.5].entries()) {
       const o = ctx.createOscillator();
@@ -206,8 +212,8 @@ function chime() {
       o.start(t);
       o.stop(t + 0.55);
     }
-    setTimeout(() => void ctx.close(), 1200);
+    if (owned) setTimeout(() => void ctx?.close(), 1200);
   } catch {
-    /* без звука */
+    if (owned) void ctx?.close().catch(() => {});
   }
 }
