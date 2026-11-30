@@ -137,6 +137,41 @@ async function openWeb(box: Sandbox, service: WebService, url: string, errors: s
   return { app, browser: undefined, page };
 }
 
+async function openAdditionalWebPage(
+  opened: { app?: ElectronApplication; page: Page },
+  url: string,
+  errors: string[],
+  initScript: string,
+): Promise<Page> {
+  let page: Page;
+  if (opened.app) {
+    const app = opened.app;
+    const previous = new Set(app.windows());
+    await app.evaluate(({ BrowserWindow }) => {
+      const state = globalThis as unknown as { f8aWindows?: Set<Electron.BrowserWindow> };
+      const window = new BrowserWindow({
+        show: Boolean(process.env.PURPLEFLOW_E2E_SHOW),
+        width: 1280,
+        height: 900,
+        webPreferences: { sandbox: true, contextIsolation: true },
+      });
+      state.f8aWindows ??= new Set();
+      state.f8aWindows.add(window);
+      window.once('closed', () => state.f8aWindows?.delete(window));
+      void window.loadURL('about:blank');
+    });
+    await expect.poll(() => app.windows().length).toBe(previous.size + 1);
+    page = app.windows().find((candidate) => !previous.has(candidate))!;
+  } else {
+    page = await opened.page.context().newPage();
+  }
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(initScript);
+  await page.goto(url);
+  await expect(page).toHaveURL(url);
+  return page;
+}
+
 test('окно в браузере: вход с возвратом, перезагрузка, журнал и история экранов', async () => {
   const box = makeSandbox();
   let service: WebService | undefined;
@@ -522,14 +557,40 @@ test('Ф8a внимание: настройки, проба, переход и �
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('f8a-notify-601.png'), fullPage: true });
 
-    const second = await page.context().newPage();
-    second.on('pageerror', (error) => errors.push(error.message));
-    await second.addInitScript(ATTENTION_INIT);
-    await second.goto(`${service.origin}/settings/window`);
+    const second = await openAdditionalWebPage(opened, `${service.origin}/settings/window`, errors, ATTENTION_INIT);
     await expect(second.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
     await second.getByRole('button', { name: 'Проверить', exact: true }).click();
     await expect.poll(async () => (await attentionState(second)).sound).toBe(2);
     expect((await attentionState(page)).sound).toBe(2);
+    await second.close();
+  } finally {
+    if (app) await app.close();
+    if (browser) await browser.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
+test('Ф8a внимание: дополнительная вкладка работает в Electron и Chromium', async ({ playwright }) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  let browser: Browser | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const opened = await openWeb(box, service, `${service.origin}/settings/window`, errors, playwright.chromium, ATTENTION_INIT);
+    app = opened.app;
+    browser = opened.browser;
+    const page = opened.page;
+    await page.getByRole('switch', { name: 'Звук', exact: true }).click();
+
+    const second = await openAdditionalWebPage(opened, `${service.origin}/settings/window`, errors, ATTENTION_INIT);
+    await expect(second.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await second.getByRole('button', { name: 'Проверить', exact: true }).click();
+    await expect.poll(async () => (await attentionState(second)).sound).toBe(2);
+    expect((await attentionState(page)).sound).toBe(0);
     await second.close();
   } finally {
     if (app) await app.close();
@@ -604,10 +665,12 @@ test('Ф8a внимание: отказ, ошибка запроса и повт
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    const withoutNotification = await page.context().newPage();
-    withoutNotification.on('pageerror', (error) => errors.push(error.message));
-    await withoutNotification.addInitScript(ATTENTION_INIT_WITHOUT_NOTIFICATION);
-    await withoutNotification.goto(`${service.origin}/settings/window`);
+    const withoutNotification = await openAdditionalWebPage(
+      opened,
+      `${service.origin}/settings/window`,
+      errors,
+      ATTENTION_INIT_WITHOUT_NOTIFICATION,
+    );
     const missingNotify = withoutNotification.getByRole('switch', { name: 'Системные уведомления', exact: true });
     await expect(withoutNotification.getByRole('switch', { name: 'Звук', exact: true })).toHaveAttribute('aria-checked', 'true');
     await missingNotify.click();
@@ -683,10 +746,12 @@ test('Ф8a внимание: исключения платформы не лом
     await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(3);
     expect((await attentionState(page)).sound).toBe(2);
 
-    const withoutAudio = await page.context().newPage();
-    withoutAudio.on('pageerror', (error) => errors.push(error.message));
-    await withoutAudio.addInitScript(ATTENTION_INIT_WITHOUT_AUDIO);
-    await withoutAudio.goto(`${service.origin}/settings/window`);
+    const withoutAudio = await openAdditionalWebPage(
+      opened,
+      `${service.origin}/settings/window`,
+      errors,
+      ATTENTION_INIT_WITHOUT_AUDIO,
+    );
     await expect(withoutAudio.getByRole('switch', { name: 'Системные уведомления', exact: true })).toHaveAttribute('aria-checked', 'true');
     await withoutAudio.getByRole('button', { name: 'Проверить', exact: true }).click();
     await expect

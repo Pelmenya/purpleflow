@@ -84,6 +84,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   const notifications = new Set<Notification>();
   const choiceVersions = { sound: 0, notify: 0 };
   let fallbackPrefs = DEFAULT_PREFS;
+  let preferencesMemoryOnly = false;
   let fallbackHandled: string[] = [];
   const handled = new Set<string>(readHandled());
   let preferences = readPreferences();
@@ -109,12 +110,13 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
       const raw = localStorage?.getItem(PREFS_KEY);
       if (raw) {
         const value = JSON.parse(raw) as Partial<StoredPreferences>;
+        preferencesMemoryOnly = false;
         if (value.version === 1 && typeof value.sound === 'boolean' && typeof value.notify === 'boolean') {
           fallbackPrefs = { sound: value.sound, notify: value.notify };
         } else {
           fallbackPrefs = DEFAULT_PREFS;
         }
-      } else {
+      } else if (!preferencesMemoryOnly) {
         fallbackPrefs = DEFAULT_PREFS;
       }
     } catch {
@@ -128,8 +130,14 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
     preferences = { ...latest, ...patch };
     fallbackPrefs = preferences;
     try {
-      localStorage?.setItem(PREFS_KEY, JSON.stringify({ version: 1, ...preferences } satisfies StoredPreferences));
+      if (!localStorage) {
+        preferencesMemoryOnly = true;
+      } else {
+        localStorage.setItem(PREFS_KEY, JSON.stringify({ version: 1, ...preferences } satisfies StoredPreferences));
+        preferencesMemoryOnly = false;
+      }
     } catch {
+      preferencesMemoryOnly = true;
       // Значение остаётся в памяти этой вкладки.
     }
     emitChange();
@@ -243,7 +251,9 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   }
 
   function showNotification(candidate: Candidate, force: boolean): void {
-    if (!active || disposed || !getState().notify || !NotificationAPI) return;
+    if (!active || disposed || !preferences.notify || !NotificationAPI) return;
+    updatePermission(readPermission(NotificationAPI));
+    if (!getState().notify) return;
     if (!force && !doc?.hidden && doc?.hasFocus()) return;
     try {
       const notification = new NotificationAPI(candidate.title, {
@@ -371,7 +381,9 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   };
   const onFocus = () => refresh();
   const onStorage = (event: Event) => {
-    const key = (event as StorageEvent).key;
+    const storageEvent = event as StorageEvent;
+    const key = storageEvent.key;
+    if (key === null || (key === PREFS_KEY && storageEvent.newValue === null)) preferencesMemoryOnly = false;
     if (key === null || key === PREFS_KEY || key === undefined) refresh();
   };
   const onPageHide = (event: Event) => {

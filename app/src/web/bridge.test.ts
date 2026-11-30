@@ -703,6 +703,7 @@ test('сетевой сбой повторяет проверку, а CONNECTING
 
 class FakeStorage implements Storage {
   private values = new Map<string, string>();
+  writeError: Error | undefined;
 
   constructor(seed: Record<string, string> = {}) {
     for (const [key, value] of Object.entries(seed)) this.values.set(key, value);
@@ -729,6 +730,7 @@ class FakeStorage implements Storage {
   }
 
   setItem(key: string, value: string): void {
+    if (this.writeError) throw this.writeError;
     this.values.set(key, value);
   }
 }
@@ -1127,6 +1129,25 @@ test('Ф8a источник: новый finishedAt отменяет задерж
   assert.equal(chimes, 1);
 });
 
+test('Ф8a настройки: отказ записи сохраняет независимые значения в памяти после refresh', async () => {
+  const stand = makeAttentionStand();
+  const { bridge, localStorage } = stand;
+  localStorage.removeItem('purpleflow:web-attention:v1');
+  localStorage.writeError = new Error('Хранилище переполнено');
+  await bridge.settings.get();
+
+  const sound = await bridge.settings.set({ sound: true });
+  assert.equal(sound.sound, true);
+  stand.windowEvents.emit('focus');
+  assert.equal(bridge.webAttention?.getState().sound, true);
+
+  const notify = await bridge.settings.set({ notify: true });
+  assert.equal(notify.sound, true);
+  assert.equal(notify.notify, true);
+  stand.windowEvents.emit('focus');
+  assert.deepEqual(bridge.webAttention?.getState(), { sound: true, notify: true, permission: 'granted' });
+});
+
 test('Ф8a настройки: локальный и смешанный патчи, отказ службы и параллельные ключи', async () => {
   const stand = makeAttentionStand();
   const { bridge, requests } = stand;
@@ -1309,6 +1330,18 @@ test('Ф8a отказы API: звук и системный канал прод�
     assert.equal(silentChimes, 0, failure);
     assert.equal(FakeNotification.instances.length, 1, failure);
     assert.equal(stand.bridge.webAttention?.getState().notify, true, failure);
+  }
+});
+
+test('Ф8a разрешение: отзыв перед показом без фокуса выключает уведомление', async () => {
+  for (const constructorThrows of [false, true]) {
+    const stand = makeAttentionStand({ stored: { sound: false, notify: true } });
+    FakeNotification.permission = 'denied';
+    if (constructorThrows) FakeNotification.constructorError = new Error('Показ запрещён');
+    stand.publish({ type: 'run.updated', run: attentionRun({ waitId: `revoked-${constructorThrows}` }) });
+    await settle();
+    assert.equal(FakeNotification.instances.length, 0);
+    assert.deepEqual(stand.bridge.webAttention?.getState(), { sound: false, notify: false, permission: 'denied' });
   }
 });
 
