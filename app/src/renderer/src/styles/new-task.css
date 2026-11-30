@@ -258,3 +258,38 @@
   font-weight: 500;
   color: var(--text-3);
 }
+
+@media (max-width: 600px) {
+  .os-web .newtask {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .os-web .newtask-aside {
+    position: static;
+    padding: var(--s-5);
+  }
+  .os-web .newtask .project {
+    padding: var(--s-4);
+  }
+  .os-web .task-label {
+    top: var(--s-5);
+    left: var(--s-5);
+  }
+  .os-web .task-input {
+    min-height: 200px;
+    padding-left: var(--s-5);
+    padding-right: var(--s-5);
+  }
+  .os-web .task-foot {
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    padding-left: var(--s-5);
+    padding-right: var(--s-5);
+  }
+  .os-web .actionbar {
+    flex-wrap: wrap;
+    padding-bottom: var(--s-4);
+  }
+  .os-web .actionbar .btn {
+    min-height: 44px;
+  }
+}

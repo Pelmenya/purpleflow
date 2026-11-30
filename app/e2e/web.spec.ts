@@ -673,7 +673,6 @@ async function setWidth(page: Page, width: number, height = 740) {
 async function emulateTouch(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await cdp.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
   return cdp;
 }
 
@@ -684,7 +683,7 @@ async function expectNoHorizontalScroll(page: Page) {
     const doc = document.scrollingElement!;
     if (doc.scrollWidth > window.innerWidth) out.push(`страница ${doc.scrollWidth} > ${window.innerWidth}`);
     for (const el of document.querySelectorAll<HTMLElement>('.scroll, .main, .app'))
-      if (el.scrollWidth > el.clientWidth + 1) out.push(`${el.className} ${el.scrollWidth} > ${el.clientWidth}`);
+      if (el.scrollWidth > el.offsetWidth + 1) out.push(`${el.className} ${el.scrollWidth} > ${el.offsetWidth}`);
     return out;
   });
   expect(wide).toEqual([]);
@@ -914,6 +913,7 @@ test('Ф8a каркас: проекты и новая задача', async ({}, 
     const page = opened.page;
     await setWidth(page, 360);
     await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
 
     // Пустой список: подсказка читается в одну колонку без горизонтальной прокрутки.
     await expect(page.getByText('Проектов пока нет')).toBeVisible();

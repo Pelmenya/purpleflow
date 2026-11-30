@@ -463,3 +463,37 @@ input[type='number'].input {
   font-size: var(--fs-13);
   animation: rise 0.4s var(--ease);
 }
+
+@media (max-width: 600px) {
+  .os-web {
+    --page-x: var(--s-4);
+    --page-top: var(--s-3);
+    --page-bottom: var(--s-4);
+  }
+  .os-web.app,
+  .os-web.app.is-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .os-web.app .main,
+  .os-web.app.is-collapsed .main {
+    height: 100%;
+    padding-top: 56px;
+  }
+  .os-web .topbar,
+  .os-web.os-linux .screen > .topbar,
+  .os-web.os-win32 .screen > .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s-4);
+    padding: var(--s-3) var(--page-x) var(--s-5);
+  }
+  .os-web .topbar h1 {
+    font-size: var(--fs-28);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .os-web .topbar-sub,
+  .os-web .topbar-actions {
+    flex-wrap: wrap;
+  }
+}

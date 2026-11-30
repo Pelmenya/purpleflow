@@ -12,7 +12,7 @@ import { ChatScreen } from './screens/Chat';
 import { FirstProjectScreen } from './screens/FirstProject';
 import { bridge } from './lib/api';
 import { openWhatsNew, useWhatsNewOpen } from './lib/update';
-import { FOCUSABLE, useNarrowWeb } from './lib/useNarrowWeb';
+import { FOCUSABLE, NARROW_WEB_QUERY, useNarrowWeb } from './lib/useNarrowWeb';
 
 const SIDEBAR_KEY = 'purpleflow.sidebarCollapsed';
 
@@ -66,9 +66,15 @@ export function App() {
     setMenuOpen(open);
   };
   const closeMenu = (then?: 'whatsnew') => setMenu(false, then);
-  const toggle = () => (narrow ? setMenu(!mobileOpenRef.current) : toggleWide());
-  const toggleAction = useRef(toggle);
-  toggleAction.current = toggle;
+  const toggleAction = useRef((narrowNow: boolean) => {
+    if (narrowNow) setMenu(!mobileOpenRef.current);
+    else toggleWide();
+  });
+  toggleAction.current = (narrowNow) => {
+    if (narrowNow) setMenu(!mobileOpenRef.current);
+    else toggleWide();
+  };
+  const toggle = () => toggleAction.current(narrow);
 
   // Вышли из узкого режима — меню закрыто; вернулись — оно снова начинается закрытым.
   useEffect(() => {
@@ -130,7 +136,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        toggleAction.current();
+        toggleAction.current(bridge.web === true && window.matchMedia(NARROW_WEB_QUERY).matches);
       }
     };
     window.addEventListener('keydown', onKey);

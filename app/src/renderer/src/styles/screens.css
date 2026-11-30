@@ -881,3 +881,51 @@ a.btn {
   font-size: var(--fs-13);
   line-height: 1.6;
 }
+
+@media (max-width: 600px) {
+  .os-web .page-tabs .pilltabs,
+  .os-web .newtask .pilltabs {
+    flex-wrap: wrap;
+    max-width: 100%;
+    border-radius: var(--r-xl);
+    row-gap: var(--s-1);
+  }
+  .os-web .page-tabs .pill-indicator,
+  .os-web .newtask .pill-indicator {
+    display: none;
+  }
+  .os-web .page-tabs .pilltabs .tab.is-on,
+  .os-web .newtask .pilltabs .tab.is-on,
+  html[data-material] .os-web .page-tabs .pilltabs .tab.is-on,
+  html[data-material] .os-web .newtask .pilltabs .tab.is-on {
+    border-radius: var(--r-pill);
+    background: var(--bg-5) !important;
+  }
+  .os-web .topbar .btn {
+    position: relative;
+  }
+  .os-web .topbar .btn::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+  }
+  .os-web .newtask .switch.is-mini,
+  .os-web .newtask .route .link {
+    position: relative;
+  }
+  .os-web .newtask .switch.is-mini::after {
+    content: '';
+    position: absolute;
+    inset: -12px -5px;
+  }
+  .os-web .newtask .route .link::after {
+    content: '';
+    position: absolute;
+    inset: -6px 0;
+  }
+}
+@media (hover: none) and (max-width: 600px) {
+  .os-web .task-foot .kbd-hint {
+    display: none;
+  }
+}
