@@ -1132,7 +1132,6 @@ test('Ф8a источник: новый finishedAt отменяет задерж
 test('Ф8a настройки: отказ записи сохраняет независимые значения в памяти после refresh', async () => {
   const stand = makeAttentionStand();
   const { bridge, localStorage } = stand;
-  localStorage.removeItem('purpleflow:web-attention:v1');
   localStorage.writeError = new Error('Хранилище переполнено');
   await bridge.settings.get();
 

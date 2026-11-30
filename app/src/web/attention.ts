@@ -106,17 +106,17 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   }
 
   function readPreferences(): Preferences {
+    if (preferencesMemoryOnly) return { ...fallbackPrefs };
     try {
       const raw = localStorage?.getItem(PREFS_KEY);
       if (raw) {
         const value = JSON.parse(raw) as Partial<StoredPreferences>;
-        preferencesMemoryOnly = false;
         if (value.version === 1 && typeof value.sound === 'boolean' && typeof value.notify === 'boolean') {
           fallbackPrefs = { sound: value.sound, notify: value.notify };
         } else {
           fallbackPrefs = DEFAULT_PREFS;
         }
-      } else if (!preferencesMemoryOnly) {
+      } else {
         fallbackPrefs = DEFAULT_PREFS;
       }
     } catch {
@@ -381,9 +381,8 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   };
   const onFocus = () => refresh();
   const onStorage = (event: Event) => {
-    const storageEvent = event as StorageEvent;
-    const key = storageEvent.key;
-    if (key === null || (key === PREFS_KEY && storageEvent.newValue === null)) preferencesMemoryOnly = false;
+    const key = (event as StorageEvent).key;
+    if (key === null || key === PREFS_KEY) preferencesMemoryOnly = false;
     if (key === null || key === PREFS_KEY || key === undefined) refresh();
   };
   const onPageHide = (event: Event) => {
