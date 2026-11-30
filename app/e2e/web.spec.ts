@@ -945,6 +945,53 @@ test('Ф8a прогон: лимит и уточнение', async ({ playwright:
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
+test('Ф8a прогон: главное действие лимита на 600 px', async () => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const runId = await startRun(service, box.repo, 'Лимит на ширине 600 px');
+    await waitForGate(box, runId);
+    const limit = readRun(box, runId);
+    const planAttempt = limit.attempts.find((a) => a.stage === 'plan')!;
+    const item = { file: 'src/math.js', line: 1, message: 'mul не проверяет аргументы', origin: 'unfixed' as const };
+    writeRun(box, {
+      ...limit,
+      next: 'limit',
+      waitId: 'лимит-600',
+      reviews: [{ at: new Date().toISOString(), blocking: [item], notes: [] }],
+      stuck: { items: [item] },
+      attempts: [...limit.attempts, { ...planAttempt, stage: 'review', attempt: 1, summary: 'Блокирующих: 1' }],
+    });
+
+    const opened = await openWeb(box, service, `${service.origin}/runs/${runId}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 600);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const retry = page.getByRole('button', { name: /^Уточнить и ещё попытка/ });
+    await expect(retry).toBeVisible({ timeout: 60_000 });
+    const actions = page.locator('.gate-actions');
+    const actionsBox = (await actions.boundingBox())!;
+    const retryBox = (await retry.boundingBox())!;
+    expect(retryBox.width).toBeGreaterThanOrEqual(actionsBox.width - 2);
+    expect(retryBox.height).toBeGreaterThanOrEqual(44);
+    for (const button of await actions.locator('.btn:not(.btn-primary)').all()) {
+      const buttonBox = (await button.boundingBox())!;
+      expect(retryBox.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height - 1);
+    }
+    await expectNoHorizontalScroll(page);
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
+
 test('Ф8a прогон: общая раскладка', async ({ playwright: _playwright }, testInfo) => {
   const box = makeSandbox();
   let service: WebService | undefined;
