@@ -1102,6 +1102,34 @@ test('Ф8a источник: выключенный звук не задержи
   assert.equal(FakeNotification.instances.length, 1);
 });
 
+test('Ф8a источник: выключение звука во время resume освобождает системное уведомление', async (t) => {
+  t.after(() => FakeAudioContext.reset());
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  let resume!: () => void;
+  FakeAudioContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'disabled-during-resume' }) });
+  await settle();
+  assert.equal(stand.getRunCalls.length, 1);
+  assert.equal(FakeNotification.instances.length, 0);
+
+  await stand.bridge.settings.set({ sound: false });
+  await settle();
+  assert.equal(chimes, 0);
+  assert.equal(FakeNotification.instances.length, 1);
+
+  resume();
+  await settle();
+  assert.equal(chimes, 0);
+  assert.equal(FakeNotification.instances.length, 1);
+});
+
 test('Ф8a источник: новый finishedAt отменяет задержанную проверку прежнего завершения', async () => {
   const replies: ((response: Response) => void)[] = [];
   const localStorage = new FakeStorage({
