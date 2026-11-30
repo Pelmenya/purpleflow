@@ -896,7 +896,7 @@ test('Ф8a каркас: меню', async () => {
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
 
-test('Ф8a каркас: проекты и новая задача', async (_fixtures, testInfo) => {
+test('Ф8a каркас: проекты и новая задача', async ({ playwright: _playwright }, testInfo) => {
   // Длинный неразрывный путь и длинная ветка: «Репозиторий» обязан показать их целиком.
   const longRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pf-${'verylongdirectorynamewithoutbreaks'.repeat(3)}-`));
   const box = makeSandbox({ tmpRoot: longRoot });
