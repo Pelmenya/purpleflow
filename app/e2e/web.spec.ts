@@ -1082,3 +1082,52 @@ test('Ф8a каркас: статистика и неразрывная ошиб
   }
   expect(errors, 'необработанные ошибки страницы').toEqual([]);
 });
+
+test('Ф8a каркас: ревью коммита помещается на телефоне', async ({ playwright: _playwright }, testInfo) => {
+  const box = makeSandbox();
+  let service: WebService | undefined;
+  let app: ElectronApplication | undefined;
+  const errors: string[] = [];
+  try {
+    service = await startWebService(box);
+    const opened = await openWeb(box, service, `${service.origin}/?project=${encodeURIComponent(box.repo)}`, errors);
+    app = opened.app;
+    const page = opened.page;
+    await setWidth(page, 360);
+    await emulateTouch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    await page.getByRole('radio', { name: 'Ревью кода', exact: true }).click();
+    const target = page.locator('.review-target');
+    await expect(target).toBeVisible();
+    await page.getByRole('radio', { name: 'Коммит', exact: true }).click();
+    const commit = page.getByRole('button', { name: 'Коммит', exact: true });
+    await expect(commit).toBeEnabled();
+
+    const targetBox = (await target.boundingBox())!;
+    const filesBox = (await page.getByRole('radio', { name: 'Файлы', exact: true }).boundingBox())!;
+    expect(filesBox.x).toBeGreaterThanOrEqual(targetBox.x);
+    expect(filesBox.x + filesBox.width).toBeLessThanOrEqual(targetBox.x + targetBox.width + 1);
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: testInfo.outputPath('18-review-commit.png') });
+
+    await commit.click();
+    const popup = page.getByRole('listbox');
+    await expect(popup).toBeVisible();
+    const firstLabel = popup.locator('.dd-opt-label').first();
+    await expect(firstLabel).toBeVisible();
+    const popupBox = (await popup.boundingBox())!;
+    const labelBox = (await firstLabel.boundingBox())!;
+    expect(popupBox.x).toBeGreaterThanOrEqual(0);
+    expect(popupBox.x + popupBox.width).toBeLessThanOrEqual(360);
+    expect(labelBox.x).toBeGreaterThanOrEqual(popupBox.x);
+    expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(popupBox.x + popupBox.width);
+    await expectNoHorizontalScroll(page);
+    await page.screenshot({ path: testInfo.outputPath('18-review-commit-popup.png') });
+  } finally {
+    if (app) await app.close();
+    if (service) await service.stop();
+    box.cleanup();
+  }
+  expect(errors, 'необработанные ошибки страницы').toEqual([]);
+});
