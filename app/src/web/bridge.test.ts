@@ -1213,6 +1213,36 @@ test('Ф8a настройки: два неизвестных исхода не �
   });
 });
 
+test('Ф8a жизненный цикл: старый resume после BFCache не затирает новую активацию звука', async () => {
+  const stand = makeAttentionStand({ stored: { sound: true, notify: false } });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  const resumes: (() => void)[] = [];
+  FakeAudioContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resumes.push(resolve);
+    });
+
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  assert.equal(resumes.length, 1);
+  stand.windowEvents.emit('pagehide', { persisted: true });
+  stand.windowEvents.emit('pageshow', { persisted: true });
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  assert.equal(FakeAudioContext.instances.length, 2);
+  assert.equal(resumes.length, 2);
+
+  resumes[0]();
+  await settle();
+  stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'after-stale-resume' }) });
+  await settle();
+  assert.equal(chimes, 0);
+  resumes[1]();
+  await settle();
+  assert.equal(chimes, 1);
+});
+
 test('Ф8a жизненный цикл: BFCache восстанавливает один набор обработчиков, reset и отписка не дают дублей', async () => {
   const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
   let chimes = 0;
