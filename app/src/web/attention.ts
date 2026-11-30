@@ -79,6 +79,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
   const runs = new Map<string, RunFile>();
   const pending = new Map<string, Promise<void>>();
   const changes = new Set<(state: WebAttentionState) => void>();
+  const soundWaiters = new Set<() => void>();
   const chimers = new Set<(context?: AudioContext) => void>();
   const goes = new Set<(runId: string) => void>();
   const notifications = new Set<Notification>();
@@ -127,6 +128,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
 
   function writePreferences(patch: Partial<Preferences>): void {
     const latest = readPreferences();
+    const soundWasEnabled = preferences.sound;
     preferences = { ...latest, ...patch };
     fallbackPrefs = preferences;
     try {
@@ -139,6 +141,9 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
     } catch {
       preferencesMemoryOnly = true;
       // Значение остаётся в памяти этой вкладки.
+    }
+    if (soundWasEnabled && !preferences.sound) {
+      for (const wake of soundWaiters) wake();
     }
     emitChange();
   }
@@ -198,7 +203,11 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
 
   function refresh(): void {
     if (disposed) return;
+    const soundWasEnabled = preferences.sound;
     preferences = readPreferences();
+    if (soundWasEnabled && !preferences.sound) {
+      for (const wake of soundWaiters) wake();
+    }
     updatePermission(readPermission(NotificationAPI));
     emitChange();
   }
@@ -245,6 +254,19 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
     });
     audioActivation = tracked;
     return tracked;
+  }
+
+  async function waitForAudioActivation(): Promise<void> {
+    while (preferences.sound && audioActivation) {
+      const activation = audioActivation;
+      let wake!: () => void;
+      const soundDisabled = new Promise<void>((resolve) => {
+        wake = resolve;
+        soundWaiters.add(wake);
+      });
+      await Promise.race([activation, soundDisabled]);
+      soundWaiters.delete(wake);
+    }
   }
 
   function chime(): void {
@@ -296,7 +318,7 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
       const state = getState();
       if (!state.sound && !state.notify) return;
       markHandled(candidate.key);
-      if (state.sound && audioActivation) await audioActivation;
+      if (state.sound && audioActivation) await waitForAudioActivation();
       if (!active || disposed || currentKey(candidate.runId, finished) !== candidate.key) return;
       chime();
       showNotification(candidate, false);
