@@ -746,12 +746,7 @@ test('Ф8a внимание: исключения платформы не лом
     await expect.poll(() => page.evaluate(() => (window as unknown as { __f8a: AttentionPageState }).__f8a.notifications.length)).toBe(3);
     expect((await attentionState(page)).sound).toBe(2);
 
-    const withoutAudio = await openAdditionalWebPage(
-      opened,
-      `${service.origin}/settings/window`,
-      errors,
-      ATTENTION_INIT_WITHOUT_AUDIO,
-    );
+    const withoutAudio = await openAdditionalWebPage(opened, `${service.origin}/settings/window`, errors, ATTENTION_INIT_WITHOUT_AUDIO);
     await expect(withoutAudio.getByRole('switch', { name: 'Системные уведомления', exact: true })).toHaveAttribute('aria-checked', 'true');
     await withoutAudio.getByRole('button', { name: 'Проверить', exact: true }).click();
     await expect
