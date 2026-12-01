@@ -129,16 +129,17 @@ test('допуск: проект внутри worktrees сохраняет об�
     fs.mkdirSync(projectPath, { recursive: true });
     fs.writeFileSync(path.join(projectPath, 'file.txt'), 'файл');
   }
-  const context = createAccessContext({ dataDir, allowProject: (candidate) => candidate === direct || candidate === nested });
+  const context = createAccessContext({ dataDir, allowProject: (candidate) => [direct, nested].includes(path.resolve(candidate)) });
 
   for (const projectPath of [direct, nested]) {
-    for (const method of ['listChatFiles', 'readChatFile'] as const) {
-      const args = method === 'listChatFiles' ? [projectPath] : [projectPath, 'file.txt'];
-      assert.deepEqual(admitCall(context, method, args), [projectPath]);
-      const admission = admitCallDetails(context, method, args);
-      assert.deepEqual(admission.scope, [projectPath]);
-      assert.equal(admission.runFiles, undefined);
-    }
+    for (const root of [projectPath, projectPath + path.sep])
+      for (const method of ['listChatFiles', 'readChatFile'] as const) {
+        const args = method === 'listChatFiles' ? [root] : [root, 'file.txt'];
+        assert.deepEqual(admitCall(context, method, args), [projectPath]);
+        const admission = admitCallDetails(context, method, args);
+        assert.deepEqual(admission.scope, [projectPath]);
+        assert.equal(admission.runFiles, undefined);
+      }
   }
   for (const method of ['listChatFiles', 'readChatFile'] as const) {
     const args = method === 'listChatFiles' ? [sibling] : [sibling, 'file.txt'];

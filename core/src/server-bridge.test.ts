@@ -811,12 +811,22 @@ test('мост: проект внутри worktrees читается без за
   const { host, close } = await startTestHost({ dataDir, project: { path: projectPath } });
   t.after(close);
 
-  const listed = await host.callCore('listChatFiles', [projectPath]);
-  assert.equal(listed.status, 200);
-  assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
-  const read = await host.callCore('readChatFile', [projectPath, 'visible.txt']);
-  assert.equal(read.status, 200);
-  assert.equal(read.reply.ok && (read.reply.result as { text: string }).text, 'файл проекта');
+  for (const root of [projectPath, projectPath + path.sep]) {
+    const listed = await host.callCore('listChatFiles', [root]);
+    assert.equal(listed.status, 200);
+    assert.ok(listed.reply.ok && (listed.reply.result as string[]).includes('visible.txt'));
+    const read = await host.callCore('readChatFile', [root, 'visible.txt']);
+    assert.equal(read.status, 200);
+    assert.equal(read.reply.ok && (read.reply.result as { text: string }).text, 'файл проекта');
+  }
+  const link = path.join(dataDir, 'worktrees', 'project-link');
+  fs.symlinkSync(projectPath, link, 'dir');
+  for (const root of [link, link + path.sep]) {
+    for (const method of ['listChatFiles', 'readChatFile'] as const) {
+      const args = method === 'listChatFiles' ? [root] : [root, 'visible.txt'];
+      assert.equal((await host.callCore(method, args)).status, 403);
+    }
+  }
 });
 
 test('мост: файлы worktree читаются без расширения проектного допуска', linux, async (t) => {
