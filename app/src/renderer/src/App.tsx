@@ -103,7 +103,11 @@ export function App() {
   useEffect(() => {
     if (!whatsNewFromMenu.current) return;
     if (whatsNewOpen) {
-      const focusClose = () => document.querySelector<HTMLElement>('.wn .qs-close')?.focus();
+      const focusClose = () => {
+        const close = document.querySelector<HTMLElement>('.wn .qs-close');
+        close?.focus();
+        return Boolean(close);
+      };
       if (!focusClose()) requestAnimationFrame(focusClose);
       return;
     }

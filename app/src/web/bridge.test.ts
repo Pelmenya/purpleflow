@@ -1055,7 +1055,37 @@ test('Ф8a источник: задержанный снимок старого 
   assert.equal(chimes, 0);
 });
 
-test('Ф8a источник: решение во время отложенного resume отменяет звук и уведомление', async (t) => {
+test('Ф8a источник: незавершённый resume не блокирует системное уведомление', async (t) => {
+  t.after(() => FakeAudioContext.reset());
+  const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
+  let chimes = 0;
+  stand.bridge.onChime(() => chimes++);
+  let resume!: () => void;
+  FakeAudioContext.resume = () =>
+    new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  stand.windowEvents.emit('pointerdown');
+  await settle();
+  const run = attentionRun({ waitId: 'pending-resume' });
+  stand.publish({ type: 'run.updated', run });
+  await settle();
+  assert.equal(stand.getRunCalls.length, 1);
+  assert.equal(FakeNotification.instances.length, 1);
+  assert.equal(chimes, 0);
+
+  stand.publish({ type: 'run.updated', run });
+  await settle();
+  assert.equal(FakeNotification.instances.length, 1);
+  assert.equal(chimes, 0);
+
+  resume();
+  await settle();
+  assert.equal(FakeNotification.instances.length, 1);
+  assert.equal(chimes, 1);
+});
+
+test('Ф8a источник: решение во время отложенного resume отменяет только звук', async (t) => {
   t.after(() => FakeAudioContext.reset());
   const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
   let chimes = 0;
@@ -1070,12 +1100,13 @@ test('Ф8a источник: решение во время отложенног
   stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'during-resume' }) });
   await settle();
   assert.equal(stand.getRunCalls.length, 1);
+  assert.equal(FakeNotification.instances.length, 1);
 
   stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'during-resume', waitDecided: true }) });
   resume();
   await settle();
   assert.equal(chimes, 0);
-  assert.equal(FakeNotification.instances.length, 0);
+  assert.equal(FakeNotification.instances.length, 1);
 });
 
 test('Ф8a источник: выключенный звук не задерживает системное уведомление до resume', async (t) => {
@@ -1102,7 +1133,7 @@ test('Ф8a источник: выключенный звук не задержи
   assert.equal(FakeNotification.instances.length, 1);
 });
 
-test('Ф8a источник: выключение звука во время resume освобождает системное уведомление', async (t) => {
+test('Ф8a источник: выключение звука во время resume не отменяет системное уведомление', async (t) => {
   t.after(() => FakeAudioContext.reset());
   const stand = makeAttentionStand({ stored: { sound: true, notify: true } });
   let chimes = 0;
@@ -1117,7 +1148,7 @@ test('Ф8a источник: выключение звука во время res
   stand.publish({ type: 'run.updated', run: attentionRun({ waitId: 'disabled-during-resume' }) });
   await settle();
   assert.equal(stand.getRunCalls.length, 1);
-  assert.equal(FakeNotification.instances.length, 0);
+  assert.equal(FakeNotification.instances.length, 1);
 
   await stand.bridge.settings.set({ sound: false });
   await settle();

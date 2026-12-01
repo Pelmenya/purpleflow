@@ -318,10 +318,10 @@ export function createWebAttention(deps: Partial<WebAttentionDeps> & Pick<WebAtt
       const state = getState();
       if (!state.sound && !state.notify) return;
       markHandled(candidate.key);
+      showNotification(candidate, false);
       if (state.sound && audioActivation) await waitForAudioActivation();
       if (!active || disposed || currentKey(candidate.runId, finished) !== candidate.key) return;
       chime();
-      showNotification(candidate, false);
     } catch {
       // Событие можно проверить повторно при следующей доставке.
     } finally {
