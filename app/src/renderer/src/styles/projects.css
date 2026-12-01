@@ -1118,3 +1118,47 @@
   border-radius: 18px;
   background: var(--bg-2);
 }
+
+@media (max-width: 600px) {
+  .os-web .project-grid,
+  .os-web .overview-grid,
+  .os-web .stats-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .os-web .topbar-path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .os-web .facts dd {
+    flex-wrap: wrap;
+  }
+  .os-web .facts dd .mono {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .os-web .facts dd .link {
+    position: relative;
+    margin-left: 0;
+  }
+  .os-web .facts dd .link::after {
+    content: '';
+    position: absolute;
+    inset: -10px -4px;
+  }
+  .os-web .project-pick,
+  .os-web .topbar-actions:has(> .project-pick) {
+    width: 100%;
+  }
+  .os-web .project-pick .project {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+  .os-web .project-menu {
+    min-width: 0;
+  }
+}

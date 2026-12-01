@@ -433,3 +433,29 @@
   transform: none;
   transition-delay: 0.3s;
 }
+
+@media (max-width: 600px) {
+  .os-web.app > .side {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(var(--side-w), calc(100vw - 56px));
+    max-height: 100dvh;
+    background: var(--bg-window);
+    box-shadow: var(--shadow-pop);
+  }
+  .os-web .side-backdrop {
+    z-index: 50;
+    background: rgba(0, 0, 0, 0.25);
+  }
+  .os-web .side-mini .side-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .os-web .side-list {
+    overscroll-behavior: contain;
+  }
+  .os-web .side-create-scrim {
+    pointer-events: none;
+  }
+}

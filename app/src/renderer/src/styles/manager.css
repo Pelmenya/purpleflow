@@ -516,3 +516,59 @@ body.is-manager-resizing .manager-resize::after {
   overflow: auto;
   color: var(--text-3);
 }
+
+@media (max-width: 600px) {
+  .os-web .run-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  .os-web .run-body > .manager {
+    order: 0;
+    flex: 0 0 auto;
+  }
+  .os-web .run-body > .run-main {
+    flex: 0 0 auto;
+    height: auto;
+    overflow: clip;
+  }
+  .os-web .manager-rail {
+    min-height: 44px;
+  }
+  .os-web .run-body > .manager:not(.is-collapsed) {
+    max-height: 60dvh;
+  }
+  .os-web .manager-list {
+    overscroll-behavior: contain;
+  }
+  .os-web .manager-head,
+  .os-web .manager-compose,
+  .os-web .manager-error {
+    flex: none;
+  }
+  .os-web .run-body .manager-attach,
+  .os-web .run-body .manager-send,
+  .os-web .run-body .manager-collapse {
+    position: relative;
+  }
+  .os-web .run-body .manager-attach::after {
+    content: '';
+    position: absolute;
+    inset: -5px -3px;
+  }
+  .os-web .run-body .manager-send::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+  }
+  .os-web .run-body .manager-collapse::after {
+    content: '';
+    position: absolute;
+    inset: -7px;
+  }
+  .os-web .manager-list > *,
+  .os-web .manager-compose > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

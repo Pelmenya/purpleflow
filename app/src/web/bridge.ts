@@ -2,6 +2,7 @@ import type { CoreApi, CoreCommand, CoreEvent } from '@purpleflow/core';
 import { COMMAND_KINDS, CORE_CALLS, TRANSPORT_CALLS, type CallKind, type HostCall } from '@purpleflow/server-transport';
 import { parse, stringify } from 'devalue';
 import { coreMethodNames, type AccountResult, type PublicSettings, type PurpleFlowBridge } from '../shared/ipc';
+import { createWebAttention, type WebAttentionDeps } from './attention';
 
 interface WebLocation {
   pathname: string;
@@ -22,6 +23,7 @@ export interface WebBridgeDeps {
   location: WebLocation;
   setTimeout: typeof window.setTimeout;
   lifecycle?: WebBridgeLifecycle;
+  attention?: Partial<WebAttentionDeps>;
 }
 
 type CoreReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
@@ -42,7 +44,7 @@ type ServerSettings = Pick<
   proxy: { baseUrl: string; codexBaseUrl?: string; hasKey: boolean; enabled?: boolean };
 };
 
-function publicSettings(settings: ServerSettings): PublicSettings {
+function publicSettings(settings: ServerSettings, local: { sound: boolean; notify: boolean }): PublicSettings {
   return {
     ...settings,
     proxy: {
@@ -56,8 +58,8 @@ function publicSettings(settings: ServerSettings): PublicSettings {
     accountEnabled: false,
     diagnostics: false,
     windowGlass: false,
-    notify: false,
-    sound: false,
+    notify: local.notify,
+    sound: local.sound,
     unreadable: false,
     account: null,
   };
@@ -160,6 +162,7 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     if (source) return source;
     source = new EventSourceConstructor('/api/events');
     const publish = (event: CoreEvent) => {
+      attention.publish(event);
       for (const subscriber of subscribers) subscriber(event);
     };
     source.addEventListener('message', (event) => {
@@ -288,6 +291,29 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
   const core = Object.fromEntries(
     coreMethodNames.map((method) => [method, async (...args: unknown[]) => callCore(method, args)]),
   ) as unknown as CoreApi;
+  const attention = createWebAttention({ ...deps.attention, getRun: (runId) => core.getRun(runId) });
+  let settingsSnapshot: ServerSettings | undefined;
+
+  async function readSettings(): Promise<PublicSettings> {
+    const response = await request('/api/settings', { method: 'GET' });
+    let settings: ServerSettings;
+    try {
+      settings = JSON.parse(await response.text()) as ServerSettings;
+    } catch {
+      throw new ServiceError(response.status);
+    }
+    if (!settings || typeof settings !== 'object' || !settings.proxy || typeof settings.proxy !== 'object') {
+      throw new ServiceError(response.status);
+    }
+    settingsSnapshot = settings;
+    attention.refresh();
+    return publicSettings(settings, attention.getState());
+  }
+
+  function currentSettings(): PublicSettings {
+    if (!settingsSnapshot) throw new Error('Настройки службы ещё не загружены');
+    return publicSettings(settingsSnapshot, attention.getState());
+  }
 
   const unavailable = (phase: number) => async (): Promise<never> => {
     throw new Error(`Недоступно в браузере до Ф${phase}`);
@@ -340,21 +366,23 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
       trialModels: unavailableAccount(11),
     },
     settings: {
-      async get() {
-        const response = await request('/api/settings', { method: 'GET' });
-        let settings: ServerSettings;
-        try {
-          settings = JSON.parse(await response.text()) as ServerSettings;
-        } catch {
-          throw new ServiceError(response.status);
-        }
-        if (!settings || typeof settings !== 'object' || !settings.proxy || typeof settings.proxy !== 'object') {
-          throw new ServiceError(response.status);
-        }
-        return publicSettings(settings);
-      },
+      get: readSettings,
       async set(patch) {
-        return publicSettings(await callCore<ServerSettings>('settingsSet', [patch]));
+        const { sound, notify, ...serverPatch } = patch;
+        await attention.setSettings(
+          {
+            ...(sound === undefined ? {} : { sound }),
+            ...(notify === undefined ? {} : { notify }),
+          },
+          async () => {
+            if (Object.keys(serverPatch).length > 0) {
+              settingsSnapshot = await callCore<ServerSettings>('settingsSet', [serverPatch]);
+            } else if (!settingsSnapshot) {
+              await readSettings();
+            }
+          },
+        );
+        return currentSettings();
       },
       encryptionAvailable: () => callCore<boolean>('settingsEncryptionAvailable', []),
       onRecovered: unavailableSubscription,
@@ -375,9 +403,13 @@ export function createWebBridge(deps: Partial<WebBridgeDeps> = {}): PurpleFlowBr
     },
     previewEmulate: unavailable(12),
     appCache: { size: unavailable(11), clear: unavailable(11) },
-    onChime: unavailableSubscription,
-    onGo: unavailableSubscription,
-    testNotification: unavailable(8),
+    webAttention: {
+      getState: attention.getState,
+      onChange: attention.onChange,
+    },
+    onChime: attention.onChime,
+    onGo: attention.onGo,
+    testNotification: attention.testNotification,
     setupStep: () => {},
     update: {
       state: async () => ({ kind: 'idle' }),

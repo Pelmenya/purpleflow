@@ -269,8 +269,19 @@ export interface DictationStatus {
   models: (DictationModel & { ready: boolean })[];
 }
 
+export interface WebAttentionState {
+  sound: boolean;
+  notify: boolean;
+  permission: NotificationPermission | 'unavailable';
+}
+
 export interface PurpleFlowBridge {
   web?: true;
+  /** Локальные настройки и доступность каналов внимания открытой вкладки. */
+  webAttention?: {
+    getState(): WebAttentionState;
+    onChange(fn: (state: WebAttentionState) => void): () => void;
+  };
   /** В этой сборке окно подключает отчёты об ошибках; отправку всё равно решает main. */
   reportsErrors: boolean;
   core: CoreApi;
@@ -313,7 +324,7 @@ export interface PurpleFlowBridge {
   /** Кэш Chromium самого приложения (HTTP, код, GPU): размер и очистка. */
   appCache: { size(): Promise<number>; clear(): Promise<void> };
   /** Звук внимания и переход к прогону по клику на уведомление. */
-  onChime(fn: () => void): () => void;
+  onChime(fn: (context?: AudioContext) => void): () => void;
   onGo(fn: (runId: string) => void): () => void;
   testNotification(): Promise<void>;
   /** Шаг настройки для статистики; с reason — шаг не удался. Неизвестные шаги и причины main отбрасывает. */

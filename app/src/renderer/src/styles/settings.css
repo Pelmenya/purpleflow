@@ -257,3 +257,23 @@
   font-size: var(--fs-13);
   user-select: text;
 }
+
+@media (max-width: 600px) {
+  .os-web .panel {
+    min-width: 0;
+  }
+  .os-web .panel-head {
+    flex-wrap: wrap;
+  }
+  .os-web .panel-head > div {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .os-web .notify-toggles {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .os-web .settings-tabs {
+    padding: 0 var(--page-x) var(--s-4);
+  }
+}

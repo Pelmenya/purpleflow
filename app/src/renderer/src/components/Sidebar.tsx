@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import {
   Bug,
   ChevronDown,
@@ -20,6 +20,7 @@ import { shownTools, toolNeeded } from '../lib/tools';
 import { bridge } from '../lib/api';
 import { openWhatsNew, useUpdateState } from '../lib/update';
 import { recentProjects } from '../lib/recentProjects';
+import { FOCUSABLE } from '../lib/useNarrowWeb';
 import { UpdateButton, updatePending } from './WhatsNew';
 
 const STATUS_WORD: Record<RunSummary['status'], string> = {
@@ -66,8 +67,28 @@ function groupItems(runs: RunSummary[], chats: ChatSummary[]) {
 
 const projectName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
+/** Узкий браузер: панель открывается временным меню поверх экрана. */
+export interface NarrowMenu {
+  open: boolean;
+  /** Закрыть меню; 'whatsnew' — после закрытия открыть «Что нового». */
+  onClose: (then?: 'whatsnew') => void;
+}
+
+const PANEL_ID = 'side-panel';
+
 /** Левая панель: «Создать» (задача или чат), история прогонов и чатов, настройки и инструменты. Сворачивается (⌘B). */
-export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+export function Sidebar({
+  collapsed,
+  onToggle,
+  toggleRef,
+  narrow,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+  /** Кнопка показа или скрытия панели — та, что сейчас на экране. */
+  toggleRef?: RefObject<HTMLButtonElement | null>;
+  narrow?: NarrowMenu;
+}) {
   const { state, go } = useStore();
   const v = state.view;
   const update = useUpdateState();
@@ -82,14 +103,69 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
   }, [v.name, state.runs]);
   const noProjects = projects?.length === 0;
   const recent = useMemo(() => recentProjects(projects ?? [], state.chats), [projects, state.chats]);
-  const [projMenu, setProjMenu] = useState(false);
+  const [projMenu, setProjMenuState] = useState(false);
+  const [menu, setMenuState] = useState(false);
+  // В узком меню открыто не больше одного вложенного списка.
+  const setProjMenu = (open: boolean) => {
+    if (open && narrow) setMenuState(false);
+    setProjMenuState(open);
+  };
+  const setMenu = (open: boolean) => {
+    if (open && narrow) setProjMenuState(false);
+    setMenuState(open);
+  };
+  const createRef = useRef<HTMLButtonElement>(null);
+  const projRef = useRef<HTMLButtonElement>(null);
+  const mobileOpen = Boolean(narrow?.open);
+  // Закрытое меню забывает вложенные списки.
+  useEffect(() => {
+    if (mobileOpen) return;
+    setMenuState(false);
+    setProjMenuState(false);
+  }, [mobileOpen]);
+  // Esc: сначала вложенный список с возвратом фокуса на его кнопку, следующий — всё меню.
+  const escape = useRef(() => {});
+  escape.current = () => {
+    if (menu) {
+      setMenuState(false);
+      createRef.current?.focus();
+    } else if (projMenu) {
+      setProjMenuState(false);
+      projRef.current?.focus();
+    } else narrow?.onClose();
+  };
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      escape.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
+  // Tab и Shift+Tab ходят по кругу внутри открытого меню.
+  const trapFocus = (e: KeyboardEvent<HTMLElement>) => {
+    if (!mobileOpen || e.key !== 'Tab') return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = e.currentTarget.contains(document.activeElement);
+    if (e.shiftKey && (!inside || document.activeElement === first)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   const openProject = (path: string | null) => {
     setProjMenu(false);
     go(path ? { name: 'project', path } : { name: 'projects' });
   };
   const waiting = state.runs.filter((r) => r.status === 'waiting').length;
   const toggleTitle = `${collapsed ? 'Показать' : 'Скрыть'} панель (${bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'}B)`;
-  const [menu, setMenu] = useState(false);
   const create = (kind: 'task' | 'chat') => {
     setMenu(false);
     go(kind === 'task' ? { name: 'new' } : { name: 'chat' });
@@ -98,7 +174,14 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
   if (collapsed) {
     return (
       <div className="side-mini drag">
-        <button className="side-icon" title={toggleTitle} onClick={onToggle}>
+        <button
+          ref={toggleRef}
+          className="side-icon"
+          title={toggleTitle}
+          aria-controls={narrow ? PANEL_ID : undefined}
+          aria-expanded={narrow ? false : undefined}
+          onClick={onToggle}
+        >
           <PanelLeftOpen size={17} />
           {waiting > 0 && <span className="side-badge">{waiting}</span>}
         </button>
@@ -121,19 +204,34 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
   }
 
   return (
-    <aside className="side">
+    <aside
+      className="side"
+      id={narrow ? PANEL_ID : undefined}
+      role={narrow ? 'dialog' : undefined}
+      aria-modal={narrow ? true : undefined}
+      aria-label={narrow ? 'Меню' : undefined}
+      onKeyDown={trapFocus}
+    >
       <div className="side-top drag">
         <div className="side-brand">
           <Mark size={22} />
           <span>PurpleFlow</span>
         </div>
-        <button className="side-icon" title={toggleTitle} onClick={onToggle}>
+        <button
+          ref={toggleRef}
+          className="side-icon"
+          title={toggleTitle}
+          aria-controls={narrow ? PANEL_ID : undefined}
+          aria-expanded={narrow ? true : undefined}
+          onClick={onToggle}
+        >
           <PanelLeftClose size={17} />
         </button>
       </div>
 
       <div className="side-create">
         <button
+          ref={createRef}
           className={`side-new ${v.name === 'new' || (v.name === 'chat' && !v.chatId) ? 'is-on' : ''}`}
           aria-haspopup="menu"
           aria-expanded={menu}
@@ -169,6 +267,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
       </div>
       <div className="side-create">
         <button
+          ref={projRef}
           className={`side-new ${v.name === 'projects' || v.name === 'project' ? 'is-on' : ''}`}
           aria-haspopup={recent.length ? 'menu' : undefined}
           aria-expanded={recent.length ? projMenu : undefined}
@@ -243,7 +342,8 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
           </button>
         )}
         <div className="side-whatsnew">
-          <button className="side-link" onClick={openWhatsNew}>
+          {/* «Что нового» — портал вне меню: сначала меню закрывается, потом открывается диалог. */}
+          <button className="side-link" onClick={() => (narrow ? narrow.onClose('whatsnew') : openWhatsNew())}>
             <Gift size={16} /> Что нового
             {(updatePending(update) || update.kind === 'failed') && (
               <i className={`side-dot ${update.kind === 'failed' ? 'is-err' : ''}`} aria-label="Есть обновление" />
